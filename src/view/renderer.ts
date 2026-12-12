@@ -7,7 +7,7 @@ import { wardenFrame } from './warden';
 import { art } from './art';
 import { drawAtmosphere, drawMark, drawProjectiles, drawSlash, drawWarning, drawZones, glow, ring } from './effects';
 import { heroFrame, rollFrame, skillFrame } from './hero';
-import { drawDragon, drawSkill, fangAngle } from './skills';
+import { clipFan, drawDragon, drawSkill, fangAngle } from './skills';
 
 // 六张底图共用同一圈金边，内沿对应房间外墙的内侧。
 const floor = { left: 0.1, top: 0.168, width: 0.8, height: 0.625 };
@@ -27,7 +27,7 @@ const heroSize = 2.04;
 
 export class GameRenderer {
   private readonly ctx: CanvasRenderingContext2D;
-  private depthScale = 1;
+  depthScale = 1;
 
   constructor(readonly canvas: HTMLCanvasElement) {
     const context = canvas.getContext('2d', { alpha: false });
@@ -56,7 +56,7 @@ export class GameRenderer {
     return 0.38 + (grip[frame][1] - 192) * heroSize / 192 * this.depthScale;
   }
 
-  draw(game: Simulation): void {
+  draw(game: Simulation, touch: { target: number; preview: boolean } | null): void {
     const { ctx, canvas } = this;
     const time = game.combatTick;
     const shake = game.shakeTicks * 0.008;
@@ -77,6 +77,22 @@ export class GameRenderer {
     const { enemies, player, riposteTicks } = game;
     const slots = enemies.active.subarray(0, enemies.count);
     for (const slot of slots) drawWarning(ctx, game, slot);
+    if (touch?.preview) {
+      const kind = game.returnTicks ? 'return' : game.discipline;
+      const angle = Math.atan2(game.input.aimZ, game.input.aimX);
+      ctx.save();
+      ctx.translate(player.x[0], player.z[0]);
+      clipFan(ctx, game, { kind, angle });
+      ctx.fillStyle = kind === 'frost' ? '#81eaff40' : '#ff496f40';
+      ctx.fill();
+      ctx.lineWidth = 0.1;
+      ctx.strokeStyle = kind === 'frost' ? '#a0f5ff' : '#ff899a';
+      ctx.stroke();
+      ctx.rotate(angle);
+      ctx.fillStyle = '#ffedc9';
+      ctx.fillRect(0, -0.035, skillMoves[kind].reach, 0.07);
+      ctx.restore();
+    }
     this.drawCover(game);
 
     // 排的是渲染副本，保留战斗遍历顺序。处决时让骑士和剑留在角色层最前。
@@ -97,7 +113,7 @@ export class GameRenderer {
         const overlapZ = (0.55 + radius * 2.8 - depthGap / this.depthScale) / 0.55;
         ctx.globalAlpha = 1 - 0.44 * Math.max(0, Math.min(overlapX, overlapZ, 1));
       }
-      this.drawEnemy(game, slot);
+      this.drawEnemy(game, slot, touch?.target === slot && !riposteTicks);
     }
     ctx.globalAlpha = 1;
     if (!playerDrawn) this.drawPlayer(game);
@@ -143,7 +159,7 @@ export class GameRenderer {
     ctx.restore();
   }
 
-  private drawEnemy(game: Simulation, slot: number) {
+  private drawEnemy(game: Simulation, slot: number, locked: boolean) {
     const ctx = this.ctx;
     const pool = game.enemies;
     const kind = pool.kind[slot];
@@ -163,6 +179,17 @@ export class GameRenderer {
     glow(ctx, 0, 0, size * 0.58, '#000716ff');
     if (winding) glow(ctx, 0, 0, size * 0.62, enemyTypes[kind].color + 'a0');
     if (boss && pool.hp[slot] < pool.maxHp[slot] / 2) ring(ctx, 1.04, '#ff602eb3', 0.08);
+    if (locked) {
+      ctx.save();
+      const radius = pool.radius[slot] + 0.22;
+      ring(ctx, radius, '#d7aa60cc', 0.052);
+      ctx.fillStyle = '#ffe0a3';
+      for (let i = 0; i < 4; i++) {
+        ctx.fillRect(radius - 0.08, -0.04, 0.2, 0.08);
+        ctx.rotate(Math.PI / 2);
+      }
+      ctx.restore();
+    }
     ctx.save();
     ctx.translate(0, pool.radius[slot] * 0.84 - (kind === 1 ? 0.16 + Math.sin(time / 13) * 0.09 : 0));
     let flash = pool.flash[slot];

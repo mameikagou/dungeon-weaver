@@ -17,6 +17,9 @@ import { SeededRNG } from './random';
 import { SpatialGrid } from './spatial-grid';
 
 export const FIXED_DELTA = 1 / 60;
+export const FOCUS_LIFETIME = 100;
+export const THRUST_SPEED = 9;
+export const RETURN_SPEED = 17;
 export const STANCE_BREAK_TICKS = 120;
 export const RIPOSTE_TICKS = 48;
 export const RIPOSTE_RANGE = 1.6;
@@ -319,7 +322,7 @@ export class Simulation {
     }
     // 突刺碰到敌人或盾就停步。弯刃先判完整道刀弧，再往后撤到能取消收招的那一帧。
     let speed = 0;
-    if (swing.motion === 'thrust' && elapsed >= 0 && elapsed < swing.active && !this.swingHits.size) speed = 9;
+    if (swing.motion === 'thrust' && elapsed >= 0 && elapsed < swing.active && !this.swingHits.size) speed = THRUST_SPEED;
     if (swing.motion === 'retreat') {
       if (elapsed >= swing.active && elapsed < cancelAt) speed = -9;
       if (elapsed === cancelAt && this.boonIds.includes('final-mark')) {
@@ -378,7 +381,7 @@ export class Simulation {
     const elapsed = skill.age - move.startup;
     let speed = 0;
     if (skill.kind === 'fang' && elapsed > 0 && elapsed < move.active) speed = -18;
-    if (skill.kind === 'return' && elapsed >= 0 && elapsed < move.active && !this.swingHits.size) speed = 17;
+    if (skill.kind === 'return' && elapsed >= 0 && elapsed < move.active && !this.swingHits.size) speed = RETURN_SPEED;
     const walk = skill.kind === 'dragon' ? 0.9 : 1.2;
     this.player.vx[0] = speed ? Math.cos(skill.angle) * speed : this.input.moveX * walk;
     this.player.vz[0] = speed ? Math.sin(skill.angle) * speed : this.input.moveZ * walk;
@@ -414,7 +417,7 @@ export class Simulation {
       const slot = this.enemies.active[index];
       if (this.enemies.state[slot] !== 4) continue;
       const candidate = Math.hypot(this.player.x[0] - this.enemies.x[slot], this.player.z[0] - this.enemies.z[slot]);
-      if (candidate <= distance && this.lineOfSight(this.enemies.x[slot], this.enemies.z[slot])) {
+      if (candidate <= distance && this.hasLineOfSight(this.enemies.x[slot], this.enemies.z[slot])) {
         nearest = slot;
         distance = candidate;
       }
@@ -546,20 +549,29 @@ export class Simulation {
     if (this.stamina < STAMINA_MAX && this.combatTick % 6 === 0) this.restoreStamina(3);
   }
 
+  get lightMove(): number {
+    if (this.finisherReady) return 2;
+    return this.combatTick > this.comboUntil ? 0 : this.combo;
+  }
+
+  swordReach(index: number): number {
+    const reach = swordMoves[this.discipline][index].reach;
+    return index === 2 && this.boonIds.includes('final-mark') ? reach + 1 : reach;
+  }
+
   private attack(charge: number): void {
     if (this.weapon === 'focus') {
       if (this.spendStamina(charge ? 18 : 4)) this.fire(charge);
       return;
     }
-    if (this.combatTick > this.comboUntil) this.combo = 0;
-    if (this.finisherReady) this.combo = 2;
+    this.combo = this.lightMove;
     const index = charge ? 3 : this.combo;
     const { cost, ...move } = swordMoves[this.discipline][index];
     if (!this.spendStamina(cost)) return;
     this.swing = {
       ...move,
       move: index,
-      reach: move.reach + (index === 2 && this.boonIds.includes('final-mark') ? 1 : 0),
+      reach: this.swordReach(index),
       age: 1,
       angle: Math.atan2(this.input.aimZ, this.input.aimX),
       damage: (move.damage + (charge ? 60 * charge : 0)) * (this.empoweredTicks ? 2 : 1),
@@ -602,7 +614,7 @@ export class Simulation {
       const dx = pool.x[slot] - this.player.x[0];
       const dz = pool.z[slot] - this.player.z[0];
       const distance = Math.hypot(dx, dz);
-      if (distance > reach + pool.radius[slot] || !this.lineOfSight(pool.x[slot], pool.z[slot])) continue;
+      if (distance > reach + pool.radius[slot] || !this.hasLineOfSight(pool.x[slot], pool.z[slot])) continue;
       const delta = Math.atan2(dz, dx) - action.angle;
       const angle = Math.atan2(Math.sin(delta), Math.cos(delta));
       const margin = Math.asin(Math.min(1, pool.radius[slot] / Math.max(0.001, distance)));
@@ -671,7 +683,7 @@ export class Simulation {
     for (let index = pool.count - 1; index >= 0; index--) {
       const slot = pool.active[index];
       if (slot === source || this.echoHits.has(pool.id[slot])) continue;
-      if (Math.hypot(pool.x[slot] - x, pool.z[slot] - z) > 2.4 || !this.lineOfSight(pool.x[slot], pool.z[slot], x, z))
+      if (Math.hypot(pool.x[slot] - x, pool.z[slot] - z) > 2.4 || !this.hasLineOfSight(pool.x[slot], pool.z[slot], x, z))
         continue;
       this.echoHits.add(pool.id[slot]);
       this.hitEnemy(slot, 45);
@@ -698,7 +710,7 @@ export class Simulation {
       this.bullets.damage[slot] = stats.damage * (charge ? 1 + 4 * charge : 1) * (this.empoweredTicks ? 2 : 1);
       this.bullets.poiseDamage[slot] = 5 + 25 * charge;
       this.bullets.radius[slot] = charge ? 0.22 : 0.12;
-      this.bullets.life[slot] = 100;
+      this.bullets.life[slot] = FOCUS_LIFETIME;
       this.bullets.bounce[slot] = context.bounce;
       this.bullets.speed[slot] = context.bounceBoost;
       this.bullets.kind[slot] = charge ? 1 : 0;
@@ -776,7 +788,7 @@ export class Simulation {
       pool.facingZ[slot] = (this.player.z[0] - pool.z[slot]) / Math.max(0.001, distance);
       if (kind === 1 && distance < 7) pool.vx[slot] = pool.vz[slot] = 0;
       const range = kind === 2 ? 2.2 : kind === 3 ? 30 : 8;
-      if (!pool.timer[slot] && distance < range && this.lineOfSight(pool.x[slot], pool.z[slot])) this.windupEnemy(slot);
+      if (!pool.timer[slot] && distance < range && this.hasLineOfSight(pool.x[slot], pool.z[slot])) this.windupEnemy(slot);
     } else if (pool.state[slot] === 1 && !pool.timer[slot]) {
       this.attackEnemy(slot);
     } else if (pool.state[slot] === 2) {
@@ -801,7 +813,7 @@ export class Simulation {
     }
   }
 
-  private lineOfSight(x: number, z: number, originX = this.player.x[0], originZ = this.player.z[0]): boolean {
+  hasLineOfSight(x: number, z: number, originX = this.player.x[0], originZ = this.player.z[0]): boolean {
     const steps = Math.ceil(Math.hypot(originX - x, originZ - z) * 5);
     for (let step = 1; step <= steps; step++) {
       if (!canStand(this.room, x + ((originX - x) * step) / steps, z + ((originZ - z) * step) / steps, 0.05))

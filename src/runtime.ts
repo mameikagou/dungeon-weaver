@@ -2,7 +2,8 @@ import type { Discipline } from './content/skills';
 import { Simulation, FIXED_DELTA } from './engine/simulation';
 import { GameRenderer } from './view/renderer';
 import { GameAudio } from './view/audio';
-import { startedAtom, pausedAtom, type UiBridge } from './ui/store';
+import { TouchInput } from './touch';
+import { startedAtom, pausedAtom, touchActiveAtom, touchDetectedAtom, type UiBridge } from './ui/store';
 
 export class GameRuntime {
   simulation = new Simulation();
@@ -20,6 +21,7 @@ export class GameRuntime {
   private skillPressedAt = -1;
   private aimTarget: { x: number; z: number } | null = null;
   private readonly abort = new AbortController();
+  private touch: TouchInput | null = null;
 
   constructor(
     readonly canvas: HTMLCanvasElement,
@@ -45,21 +47,26 @@ export class GameRuntime {
     if (!this.simulation.paused) {
       this.accumulator += delta;
       while (this.accumulator >= FIXED_DELTA) {
-        this.updateInput();
+        if (this.touch) this.touch.sample(this.simulation);
+        else this.updateInput();
         this.simulation.tick();
         this.accumulator -= FIXED_DELTA;
       }
-      this.view.draw(this.simulation);
+      if (this.touch) this.bridge.publishReturn(this.simulation);
+      this.view.draw(this.simulation, this.touch);
     } else this.accumulator = 0;
     this.frameId = requestAnimationFrame(this.frame);
   };
 
   private bindInputs(): void {
     const options = { signal: this.abort.signal };
-    window.addEventListener('resize', () => {
+    const resize = new ResizeObserver(() => {
       this.view.resize();
-      this.view.draw(this.simulation);
-    }, options);
+      this.view.draw(this.simulation, this.touch);
+    });
+    resize.observe(this.canvas);
+    options.signal.addEventListener('abort', () => resize.disconnect());
+    this.bindTouch();
     window.addEventListener(
       'keydown',
       (event) => {
@@ -91,6 +98,7 @@ export class GameRuntime {
     this.canvas.addEventListener(
       'pointermove',
       (event) => {
+        if (this.touch || event.pointerType === 'touch') return;
         this.aimTarget = this.view.aim(event.clientX, event.clientY);
         this.updateInput();
       },
@@ -101,6 +109,7 @@ export class GameRuntime {
     this.canvas.addEventListener(
       'mousedown',
       (event) => {
+        if (this.touch) return;
         this.aimTarget = this.view.aim(event.clientX, event.clientY);
         if (event.button === 0) {
           this.attacking = true;
@@ -134,7 +143,42 @@ export class GameRuntime {
     );
   }
 
+  private bindTouch(): void {
+    const { store } = this.bridge;
+    const { signal } = this.abort;
+    const unsubscribe = store.sub(touchActiveAtom, () => {
+      this.clearInputs();
+      this.simulation.cancelCharge();
+      this.touch = store.get(touchActiveAtom) ? new TouchInput() : null;
+      this.bridge.publish(this.simulation);
+    });
+    signal.addEventListener('abort', unsubscribe);
+    const coarse = matchMedia('(pointer: coarse)');
+    store.set(touchDetectedAtom, coarse.matches);
+    coarse.addEventListener('change', () => store.set(touchDetectedAtom, coarse.matches), { signal });
+    window.addEventListener('touchstart', () => {
+      store.set(touchDetectedAtom, true);
+      this.audio.unlock();
+    }, { signal, passive: true });
+    const pointer = (event: PointerEvent) => {
+      if (event.type !== 'pointerup') {
+        const detected = event.pointerType === 'touch';
+        if (store.get(touchDetectedAtom) !== detected) store.set(touchDetectedAtom, detected);
+        if (detected && event.type === 'pointerdown') this.audio.unlock();
+      }
+      if (!this.simulation.paused) this.touch?.pointer(event, this.simulation, this.view.depthScale);
+    };
+    for (const type of ['pointerdown', 'pointermove', 'pointerup'] as const)
+      window.addEventListener(type, pointer, { signal, capture: true });
+    window.addEventListener('pointercancel', () => {
+      if (!this.touch) return;
+      this.clearInputs();
+      this.simulation.cancelCharge();
+    }, { signal });
+  }
+
   private updateInput(): void {
+    if (this.touch) return;
     let { aimX, aimZ } = this.simulation.input;
     if (this.aimTarget) {
       const dx = this.aimTarget.x - this.simulation.player.x[0];
@@ -157,17 +201,24 @@ export class GameRuntime {
     });
   }
 
-  pause(paused: boolean, menu = paused): void {
-    this.simulation.paused = paused;
-    this.accumulator = 0;
-    this.lastTime = 0;
+  private clearInputs(): void {
+    this.touch?.clear();
     this.keys.clear();
     this.attackPressedAt = this.dashPressedAt = this.skillPressedAt = -1;
     this.attacking = false;
     this.rightDown = false;
     this.aimTarget = null;
+    this.simulation.setInput({
+      ...this.simulation.input, moveX: 0, moveZ: 0, dash: false, attack: false, skill: false, charge: false,
+    });
+  }
+
+  pause(paused: boolean, menu = paused): void {
+    this.simulation.paused = paused;
+    this.accumulator = 0;
+    this.lastTime = 0;
+    this.clearInputs();
     if (paused && menu) this.simulation.cancelCharge();
-    this.updateInput();
     this.bridge.store.set(pausedAtom, menu);
     this.bridge.publish(this.simulation);
   }
@@ -187,7 +238,7 @@ export class GameRuntime {
 
   sync(): void {
     this.bridge.publish(this.simulation);
-    this.view.draw(this.simulation);
+    this.view.draw(this.simulation, this.touch);
   }
 
   dispose(): void {

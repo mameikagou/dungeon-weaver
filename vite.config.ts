@@ -1,16 +1,21 @@
 import { defineConfig } from 'vite';
 import tailwindcss from '@tailwindcss/vite';
 
+let singleFile = false;
+
 export default defineConfig({
   base: './',
   plugins: [
     tailwindcss(),
     {
-      name: 'singlefile-exclude-public',
+      name: 'web-app-manifest',
       config({ plugins }) {
-        if (plugins?.some(plugin => plugin && 'name' in plugin && plugin.name === 'vite:singlefile')) {
-          return { publicDir: false };
-        }
+        singleFile = !!plugins?.some(plugin => plugin && 'name' in plugin && plugin.name === 'vite:singlefile');
+        if (singleFile) return { publicDir: false };
+      },
+      transformIndexHtml() {
+        if (singleFile) return;
+        return [{ tag: 'link', attrs: { rel: 'manifest', href: './manifest.webmanifest' } }];
       },
     },
   ],

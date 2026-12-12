@@ -21,7 +21,7 @@ function clearReach(game: Simulation, angle: number, reach: number) {
   return reach;
 }
 
-function clipFan(ctx: Context, game: Simulation, skill: SkillAction) {
+export function clipFan(ctx: Context, game: Simulation, skill: Pick<SkillAction, 'kind' | 'angle'>) {
   const { arc, reach } = skillMoves[skill.kind];
   ctx.beginPath();
   ctx.moveTo(0, 0);
