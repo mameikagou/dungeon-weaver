@@ -213,7 +213,8 @@ describe('真实游戏规则', () => {
     expect(simulation.getState()).toEqual(before);
     advance(simulation, 180);
     const reward = simulation.getState();
-    expect(() => simulation.chooseBoon('reset-dash')).toThrow();
+    expect(reward.rewardChoices).toHaveLength(3);
+    expect(() => simulation.chooseBoon('fang-hunt')).toThrow();
     expect(simulation.getState()).toEqual(reward);
   });
 
@@ -245,11 +246,15 @@ describe('真实游戏规则', () => {
     expect(bridge.store.get(computedStatsAtom)).toMatchObject({ shots: 3, damage: 18 });
   });
 
-  test('全部祝福已拥有时可以继续，换房清理攻击和危险区域', () => {
+  test('全部可选祝福已拥有时可以继续，换房清理攻击和危险区域', () => {
     const simulation = shootingScene();
-    for (const boon of boons) if (!simulation.boonIds.includes(boon.id)) simulation.grantBoon(boon.id);
+    for (const boon of boons) {
+      if ((!boon.discipline || boon.discipline === simulation.discipline) && !simulation.boonIds.includes(boon.id)) {
+        simulation.grantBoon(boon.id);
+      }
+    }
     advance(simulation, 180);
-    expect(boonChoices(simulation.boonIds, 0)).toHaveLength(0);
+    expect(simulation.getState().rewardChoices).toHaveLength(0);
     simulation.continueJourney();
     expect(simulation.room.id).toBe('ember-vault');
     expect(simulation.zones).toHaveLength(0);
@@ -266,7 +271,15 @@ describe('真实游戏规则', () => {
     expect(simulation.phase).toBe('reward');
     expect(simulation.kills).toBe(4);
     expect(simulation.wave).toBe(1);
-    expect(simulation.getState().rewardChoices).toHaveLength(3);
+    const rngState = simulation.rng.state;
+    const choices = boonChoices(simulation.boonIds, simulation.roomX, simulation.discipline, simulation.seed);
+    expect(choices).toHaveLength(3);
+    expect(choices.some((boon) => boon.discipline === simulation.discipline)).toBe(true);
+    expect(simulation.getState().rewardChoices).toEqual(choices.map((boon) => boon.id));
+    expect(simulation.rng.state).toBe(rngState);
+    simulation.chooseBoon(choices[0].id);
+    expect(simulation.boonIds).toEqual([choices[0].id]);
+    expect(simulation.room.id).toBe('ember-vault');
   });
 
   test('真实 Bot 完成六房路线，Boss 半血后进入狂怒，通关状态冻结', () => {

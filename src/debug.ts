@@ -1,5 +1,6 @@
 import { flushSync } from 'react-dom';
 import type { GameInput } from './engine/simulation';
+import type { Discipline } from './content/skills';
 import type { Weapon } from './content/weapons';
 import type { GameRuntime } from './runtime';
 import { startedAtom, pausedAtom } from './ui/store';
@@ -33,11 +34,14 @@ function createDebugApi(runtime: GameRuntime) {
       runtime.pause(false);
       return sync();
     },
-    reset(options: { seed: number; roomId: string }) {
-      runtime.reset(options.seed, options.roomId);
-      runtime.bridge.store.set(startedAtom, true);
-      runtime.bridge.store.set(pausedAtom, false);
-      return sync();
+    reset(options: { seed: number; roomId: string; discipline?: Discipline }) {
+      // 重开后可立即接收鼠标输入，上一场的奖励面板也要同步卸载。
+      flushSync(() => {
+        runtime.reset(options.seed, options.roomId, options.discipline);
+        runtime.bridge.store.set(startedAtom, true);
+        runtime.bridge.store.set(pausedAtom, false);
+      });
+      return runtime.simulation.getState();
     },
     setInput(input: GameInput) {
       runtime.simulation.setInput(input);

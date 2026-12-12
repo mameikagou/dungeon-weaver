@@ -1,3 +1,4 @@
+import type { Discipline } from './content/skills';
 import { Simulation, FIXED_DELTA } from './engine/simulation';
 import { GameRenderer } from './view/renderer';
 import { GameAudio } from './view/audio';
@@ -12,7 +13,11 @@ export class GameRuntime {
   private frameId = 0;
   private readonly keys = new Set<string>();
   private attacking = false;
-  private charging = false;
+  private rightDown = false;
+  // 在两次战斗更新之间按下又松开，也要让下一帧读到这次输入。
+  private attackPressedAt = -1;
+  private dashPressedAt = -1;
+  private skillPressedAt = -1;
   private aimTarget: { x: number; z: number } | null = null;
   private readonly abort = new AbortController();
 
@@ -38,28 +43,38 @@ export class GameRuntime {
     const delta = this.lastTime ? Math.min((time - this.lastTime) / 1000, 0.1) : 0;
     this.lastTime = time;
     if (!this.simulation.paused) {
-      this.updateInput();
       this.accumulator += delta;
       while (this.accumulator >= FIXED_DELTA) {
+        this.updateInput();
         this.simulation.tick();
         this.accumulator -= FIXED_DELTA;
       }
+      this.view.draw(this.simulation);
     } else this.accumulator = 0;
-    this.view.draw(this.simulation);
     this.frameId = requestAnimationFrame(this.frame);
   };
 
   private bindInputs(): void {
     const options = { signal: this.abort.signal };
-    window.addEventListener('resize', () => this.view.resize(), options);
+    window.addEventListener('resize', () => {
+      this.view.resize();
+      this.view.draw(this.simulation);
+    }, options);
     window.addEventListener(
       'keydown',
       (event) => {
-        if (!['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyE', 'KeyQ', 'Space', 'Escape'].includes(event.code)) return;
+        if (!['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyE', 'KeyF', 'KeyQ', 'Space', 'Escape'].includes(event.code)) return;
         event.preventDefault();
-        if (event.code === 'Escape' && !event.repeat) this.pause(!this.simulation.paused);
+        if (!this.bridge.store.get(startedAtom) || this.simulation.phase !== 'playing') return;
+        if (event.code === 'Escape') {
+          if (!event.repeat) this.pause(!this.simulation.paused);
+          return;
+        }
+        if (this.bridge.store.get(pausedAtom)) return;
         if (event.code === 'KeyQ' && !event.repeat)
           this.simulation.equipWeapon(this.simulation.weapon === 'greatsword' ? 'focus' : 'greatsword');
+        if (event.code === 'Space' && !event.repeat) this.dashPressedAt = this.simulation.combatTick;
+        if (event.code === 'KeyF' && !event.repeat) this.skillPressedAt = this.simulation.combatTick;
         this.keys.add(event.code);
         this.updateInput();
       },
@@ -76,8 +91,7 @@ export class GameRuntime {
     this.canvas.addEventListener(
       'pointermove',
       (event) => {
-        const target = this.view.aim(event.clientX, event.clientY);
-        this.aimTarget = { x: target.x, z: target.z };
+        this.aimTarget = this.view.aim(event.clientX, event.clientY);
         this.updateInput();
       },
       options,
@@ -87,8 +101,15 @@ export class GameRuntime {
     this.canvas.addEventListener(
       'mousedown',
       (event) => {
-        if (event.button === 0) this.attacking = true;
-        if (event.button === 2) this.charging = true;
+        this.aimTarget = this.view.aim(event.clientX, event.clientY);
+        if (event.button === 0) {
+          this.attacking = true;
+          this.attackPressedAt = this.simulation.combatTick;
+        }
+        if (event.button === 2) {
+          this.rightDown = true;
+          this.skillPressedAt = this.simulation.combatTick;
+        }
         this.audio.unlock();
         this.updateInput();
       },
@@ -98,7 +119,7 @@ export class GameRuntime {
       'mouseup',
       (event) => {
         if (event.button === 0) this.attacking = false;
-        if (event.button === 2) this.charging = false;
+        if (event.button === 2) this.rightDown = false;
         this.updateInput();
       },
       options,
@@ -129,9 +150,10 @@ export class GameRuntime {
       aimZ,
       moveX: Number(this.keys.has('KeyD')) - Number(this.keys.has('KeyA')),
       moveZ: Number(this.keys.has('KeyS')) - Number(this.keys.has('KeyW')),
-      attack: this.attacking,
-      dash: this.keys.has('Space'),
-      charge: this.charging || this.keys.has('KeyE'),
+      attack: this.attacking || this.attackPressedAt === this.simulation.combatTick,
+      dash: this.keys.has('Space') || this.dashPressedAt === this.simulation.combatTick,
+      charge: this.keys.has('KeyE'),
+      skill: this.rightDown || this.keys.has('KeyF') || this.skillPressedAt === this.simulation.combatTick,
     });
   }
 
@@ -140,8 +162,9 @@ export class GameRuntime {
     this.accumulator = 0;
     this.lastTime = 0;
     this.keys.clear();
+    this.attackPressedAt = this.dashPressedAt = this.skillPressedAt = -1;
     this.attacking = false;
-    this.charging = false;
+    this.rightDown = false;
     this.aimTarget = null;
     if (paused && menu) this.simulation.cancelCharge();
     this.updateInput();
@@ -155,8 +178,8 @@ export class GameRuntime {
     this.pause(false);
   }
 
-  reset(seed = 42, roomId = 'moss-hall'): void {
-    const next = new Simulation(seed, roomId);
+  reset(seed = 42, roomId = 'moss-hall', discipline: Discipline = 'frost'): void {
+    const next = new Simulation(seed, roomId, discipline);
     this.pause(true);
     this.simulation = next;
     this.connect();
@@ -170,7 +193,6 @@ export class GameRuntime {
   dispose(): void {
     cancelAnimationFrame(this.frameId);
     this.abort.abort();
-    this.view.dispose();
     this.audio.dispose();
   }
 }

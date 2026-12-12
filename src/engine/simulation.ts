@@ -1,6 +1,7 @@
 import { boons, boonChoices, calcPlayerStats, type Boon } from '../content/boons';
 import { canStand, rooms, dungeonRooms, ROOM_HEIGHT, ROOM_WIDTH, type Room } from '../content/rooms';
 import { enemyTypes, enemySymbols, enemyStates } from '../content/enemies';
+import { skillMoves, type Discipline, type SkillAction } from '../content/skills';
 import {
   swordMoves,
   swingAngle,
@@ -20,6 +21,15 @@ export const STANCE_BREAK_TICKS = 120;
 export const RIPOSTE_TICKS = 48;
 export const RIPOSTE_RANGE = 1.6;
 const POISE_RECOVERY_TICKS = 300;
+const DRAGON_INTERVAL = 6;
+const CANCEL_TICKS = 8;
+export const RETURN_TICKS = 48;
+const skillHits = {
+  frost: { damage: 28, poise: 8 },
+  dragon: { damage: 12, poise: 2 },
+  fang: { damage: 36, poise: 8 },
+  return: { damage: 48, poise: 12 },
+};
 const NEIGHBORS = [-1, 1, -ROOM_WIDTH, ROOM_WIDTH];
 export interface GameInput {
   moveX: number;
@@ -29,9 +39,14 @@ export interface GameInput {
   attack: boolean;
   dash: boolean;
   charge: boolean;
+  skill?: boolean;
 }
+type Reaction = 'shatter' | 'ignite' | 'bleed';
 export type GameEvent =
+  | SkillAction['kind']
+  | Reaction
   | 'hud'
+  | 'breath'
   | 'fire'
   | 'heavy'
   | 'hit'
@@ -42,7 +57,10 @@ export type GameEvent =
   | 'warning'
   | 'stance-break'
   | 'riposte'
-  | 'swing';
+  | 'swing'
+  | 'slice'
+  | 'thrust'
+  | 'crush';
 export type Phase = 'playing' | 'reward' | 'dead' | 'won';
 export interface Zone {
   x: number;
@@ -58,7 +76,7 @@ export interface VisualEffect {
   z: number;
   born: number;
   duration: number;
-  kind: 'impact' | 'death' | 'afterimage' | 'block';
+  kind: 'impact' | 'death' | 'afterimage' | 'block' | Reaction;
 }
 
 export class Simulation {
@@ -108,9 +126,17 @@ export class Simulation {
   stamina = STAMINA_MAX;
   staminaDelay = 0;
   swing: SwordSwing | null = null;
+  skill: SkillAction | null = null;
+  returnTicks = 0;
   combo = 0;
   comboUntil = 0;
   private readonly swingHits = new Set<number>();
+  private readonly echoHits = new Set<number>();
+  private skillHeld = false;
+  finisherReady = false;
+  dragonReady = false;
+  private feastTicks = 0;
+  private refunded = false;
   private riposteSlot = -1;
   private attackHeld = false;
   private readyTarget = 0;
@@ -128,6 +154,7 @@ export class Simulation {
   constructor(
     readonly seed = 42,
     roomId: string = 'moss-hall',
+    readonly discipline: Discipline = 'frost',
   ) {
     this.rng = new SeededRNG(seed);
     const room = rooms.find((room) => room.id === roomId);
@@ -147,10 +174,12 @@ export class Simulation {
   setInput(input: GameInput): void {
     if (![input.moveX, input.moveZ, input.aimX, input.aimZ].every(Number.isFinite)) throw new Error('输入必须有限');
     const aimLength = Math.hypot(input.aimX, input.aimZ);
-    if (aimLength < 0.0001 || [input.attack, input.dash, input.charge].some((value) => typeof value !== 'boolean'))
+    const { skill = false } = input;
+    if (aimLength < 0.0001 || [input.attack, input.dash, input.charge, skill].some((value) => typeof value !== 'boolean'))
       throw new Error('输入无效');
     const moveLength = Math.max(1, Math.hypot(input.moveX, input.moveZ));
     Object.assign(this.input, input, {
+      skill,
       moveX: input.moveX / moveLength,
       moveZ: input.moveZ / moveLength,
       aimX: input.aimX / aimLength,
@@ -172,11 +201,13 @@ export class Simulation {
       if (this.combatTick >= effect.born + effect.duration) this.visuals.splice(index, 1);
     }
     if (this.combatTick % 15 === 1) this.updatePaths();
+    const canReturn = this.returnTicks > 0;
     this.updatePlayer();
+    if (canReturn && this.returnTicks && !--this.returnTicks) this.onEvent('hud');
     this.updateEnemies();
     if (this.phase !== 'playing') return;
     this.grid.rebuild(this.enemies);
-    this.hitWithSword();
+    this.hitWithMelee();
     this.updateBullets();
     this.updateZones();
     const target = this.getRiposteTarget();
@@ -193,6 +224,9 @@ export class Simulation {
   private updatePlayer(): void {
     const pressed = this.input.attack && !this.attackHeld;
     this.attackHeld = this.input.attack;
+    const skillPressed = this.input.skill && !this.skillHeld;
+    this.skillHeld = !!this.input.skill;
+    if (this.feastTicks > 0) this.feastTicks--;
     if (this.invulnerable > 0) this.invulnerable--;
     if (this.dashCooldown > 0) this.dashCooldown--;
     if (this.player.flash[0] > 0) this.player.flash[0]--;
@@ -228,17 +262,28 @@ export class Simulation {
       this.onEvent('hud');
       return;
     }
-    const move = this.swing && swordMoves[this.swing.move];
-    const canRoll = !this.swing || (move && this.swing.age >= move.startup + move.active + move.recovery - 8);
-    if (this.input.dash && !this.dashHeld && !this.dashCooldown && canRoll) this.startDash();
+    if (this.skill) this.advanceSkill();
+    const swing = this.swing;
+    const canCancel = !swing || swing.age >= swing.startup + swing.active + swing.recovery - CANCEL_TICKS;
+    const dashPressed = this.input.dash && !this.dashHeld;
     this.dashHeld = this.input.dash;
+    if (dashPressed && !this.dashCooldown && canCancel && !this.skill) this.startDash();
     const dashing = this.dashTicks > 0;
+    // 亮起炉心或折返提示时，按住左键也能立即接战技。
+    const canChain = (this.returnTicks > 0 || this.dragonReady) && swing?.move !== 3;
+    if (skillPressed && (canCancel || canChain) && !dashing && !this.chargeTicks && !this.input.charge && !this.fireCooldown)
+      this.startSkill();
+    if (this.skill) {
+      this.moveWithSkill(this.skill);
+      return;
+    }
     if (!this.input.charge && !this.chargeHeld) this.chargeCancelled = false;
     const charging = this.input.charge && !this.chargeCancelled && !dashing && !this.swing;
-    const recovering = this.swing && move && this.swing.age >= move.startup + move.active;
+    const recovering = this.swing && this.swing.age >= this.swing.startup + this.swing.active;
     const speed = dashing ? 10 : recovering ? 2.4 : this.swing ? 1.2 : charging ? 2.5 : 4.8;
     this.player.vx[0] = (dashing ? this.dashX : this.input.moveX) * speed;
     this.player.vz[0] = (dashing ? this.dashZ : this.input.moveZ) * speed;
+    if (this.swing) this.advanceSwing(this.swing);
     this.move(this.player, 0);
     if (dashing && this.combatTick % 2 === 0) this.addVisual('afterimage', this.player.x[0], this.player.z[0]);
     if (dashing && this.dashTrail && this.combatTick % 3 === 0) {
@@ -254,11 +299,6 @@ export class Simulation {
     }
     if (this.dashTicks > 0) this.dashTicks--;
     if (this.fireCooldown > 0) this.fireCooldown--;
-    if (this.swing) {
-      const action = swordMoves[this.swing.move];
-      this.swing.age++;
-      if (this.swing.age > action.startup + action.active + action.recovery) this.swing = null;
-    }
     if (charging) this.chargeTicks = Math.min(60, this.chargeTicks + 1);
     if (!this.input.charge && this.chargeHeld) {
       if (this.chargeTicks >= 12 && !this.chargeCancelled && !dashing && !this.swing)
@@ -270,6 +310,93 @@ export class Simulation {
     if (this.input.attack && !this.input.charge && !dashing && !this.fireCooldown && !this.swing) this.attack(0);
   }
 
+  private advanceSwing(swing: SwordSwing): void {
+    const elapsed = ++swing.age - swing.startup;
+    const cancelAt = swing.active + swing.recovery - CANCEL_TICKS;
+    if (elapsed > swing.active + swing.recovery) {
+      this.swing = null;
+      return;
+    }
+    // 突刺碰到敌人或盾就停步。弯刃先判完整道刀弧，再往后撤到能取消收招的那一帧。
+    let speed = 0;
+    if (swing.motion === 'thrust' && elapsed >= 0 && elapsed < swing.active && !this.swingHits.size) speed = 9;
+    if (swing.motion === 'retreat') {
+      if (elapsed >= swing.active && elapsed < cancelAt) speed = -9;
+      if (elapsed === cancelAt && this.boonIds.includes('final-mark')) {
+        this.returnTicks = RETURN_TICKS;
+        this.onEvent('hud');
+      }
+    }
+    if (speed) {
+      this.player.vx[0] = Math.cos(swing.angle) * speed;
+      this.player.vz[0] = Math.sin(swing.angle) * speed;
+    }
+  }
+
+  private startSkill(): void {
+    if (this.skill && !this.returnTicks) return;
+    const kind = this.returnTicks ? 'return' : this.discipline;
+    const move = skillMoves[kind];
+    if (!this.spendStamina(move.cost)) return;
+    const age = this.dragonReady ? move.startup : 0;
+    this.dragonReady = false;
+    this.returnTicks = 0;
+    this.swing = null;
+    this.combo = 0;
+    this.swingHits.clear();
+    this.refunded = false;
+    this.skill = { kind, age, angle: Math.atan2(this.input.aimZ, this.input.aimX) };
+    this.onEvent(kind);
+    this.onEvent('hud');
+  }
+
+  private advanceSkill(): void {
+    const skill = this.skill!;
+    const move = skillMoves[skill.kind];
+    const end = move.startup + move.active;
+    skill.age++;
+    if (skill.kind === 'dragon' && skill.age < end) {
+      const elapsed = skill.age - move.startup;
+      const pulse = elapsed > 0 && elapsed % DRAGON_INTERVAL === 0;
+      if ((elapsed > 0 && !this.input.skill) || (pulse && !this.spendStamina(4))) skill.age = end;
+      else {
+        const delta = Math.atan2(this.input.aimZ, this.input.aimX) - skill.angle;
+        const turn = Math.atan2(Math.sin(delta), Math.cos(delta));
+        skill.angle += Math.max(-0.055, Math.min(0.055, turn));
+      }
+    }
+    if (skill.kind === 'fang') {
+      if (skill.age === move.startup) this.invulnerable = Math.max(this.invulnerable, move.active);
+      if (skill.age === end) this.returnTicks = RETURN_TICKS;
+    }
+    if (skill.age >= end + move.recovery) this.skill = null;
+    if (!this.skill || skill.age === move.startup || skill.age === end) this.onEvent('hud');
+  }
+
+  private moveWithSkill(skill: SkillAction): void {
+    const move = skillMoves[skill.kind];
+    const elapsed = skill.age - move.startup;
+    let speed = 0;
+    if (skill.kind === 'fang' && elapsed > 0 && elapsed < move.active) speed = -18;
+    if (skill.kind === 'return' && elapsed >= 0 && elapsed < move.active && !this.swingHits.size) speed = 17;
+    const walk = skill.kind === 'dragon' ? 0.9 : 1.2;
+    this.player.vx[0] = speed ? Math.cos(skill.angle) * speed : this.input.moveX * walk;
+    this.player.vz[0] = speed ? Math.sin(skill.angle) * speed : this.input.moveZ * walk;
+    this.move(this.player, 0);
+    if (speed && this.combatTick % 2 === 0) this.addVisual('afterimage', this.player.x[0], this.player.z[0]);
+  }
+
+  private clearSkills(): void {
+    this.skill = null;
+    this.returnTicks = this.feastTicks = 0;
+    this.finisherReady = this.dragonReady = this.refunded = false;
+    this.skillHeld = !!this.input.skill;
+    this.swingHits.clear();
+    this.echoHits.clear();
+    this.enemies.mark.fill(0);
+    this.enemies.markTicks.fill(0);
+  }
+
   getRiposteTarget(): number {
     if (
       this.phase !== 'playing' ||
@@ -277,6 +404,7 @@ export class Simulation {
       this.staggerTicks ||
       this.dashTicks ||
       this.chargeTicks ||
+      this.skill ||
       this.swing
     )
       return -1;
@@ -304,6 +432,7 @@ export class Simulation {
     const alive = slot >= 0 && this.enemies.id[slot] === this.riposteTarget;
     if (alive && this.riposteTicks === RIPOSTE_TICKS / 2) {
       this.hitEnemy(slot, calcPlayerStats(this.boonIds).damage * 15, true, 0, true);
+      if (this.boonIds.includes('riposte-surge')) this.restoreStamina(STAMINA_MAX);
       this.shakeTicks = 10;
       this.onEvent('riposte');
     }
@@ -364,6 +493,7 @@ export class Simulation {
     this.dashCooldown = 48;
     this.dashTrail = context.trail;
     if (context.empower) this.empoweredTicks = 120;
+    if (this.discipline === 'dragon' && this.boonIds.includes('dragon-feast')) this.feastTicks = 120;
     this.chargeCancelled = true;
     this.chargeTicks = 0;
     const moving = Math.hypot(this.input.moveX, this.input.moveZ) > 0;
@@ -376,6 +506,7 @@ export class Simulation {
     if (weapon !== 'greatsword' && weapon !== 'focus') throw new Error('未知武器');
     if (
       this.phase !== 'playing' ||
+      this.skill ||
       this.swing ||
       this.riposteTicks ||
       this.dashTicks ||
@@ -398,8 +529,13 @@ export class Simulation {
     return true;
   }
 
+  private restoreStamina(amount: number): void {
+    this.stamina = Math.min(STAMINA_MAX, this.stamina + amount);
+    this.onEvent('hud');
+  }
+
   private recoverStamina(): void {
-    if (this.swing || this.chargeTicks || this.dashTicks || this.riposteTicks || this.staggerTicks) {
+    if (this.skill || this.swing || this.chargeTicks || this.dashTicks || this.riposteTicks || this.staggerTicks) {
       this.staminaDelay = STAMINA_DELAY;
       return;
     }
@@ -407,10 +543,7 @@ export class Simulation {
       this.staminaDelay--;
       return;
     }
-    if (this.stamina < STAMINA_MAX && this.combatTick % 6 === 0) {
-      this.stamina = Math.min(STAMINA_MAX, this.stamina + 3);
-      this.onEvent('hud');
-    }
+    if (this.stamina < STAMINA_MAX && this.combatTick % 6 === 0) this.restoreStamina(3);
   }
 
   private attack(charge: number): void {
@@ -419,51 +552,129 @@ export class Simulation {
       return;
     }
     if (this.combatTick > this.comboUntil) this.combo = 0;
+    if (this.finisherReady) this.combo = 2;
     const index = charge ? 3 : this.combo;
-    const move = swordMoves[index];
-    if (!this.spendStamina(move.cost)) return;
+    const { cost, ...move } = swordMoves[this.discipline][index];
+    if (!this.spendStamina(cost)) return;
     this.swing = {
+      ...move,
       move: index,
+      reach: move.reach + (index === 2 && this.boonIds.includes('final-mark') ? 1 : 0),
       age: 1,
       angle: Math.atan2(this.input.aimZ, this.input.aimX),
       damage: (move.damage + (charge ? 60 * charge : 0)) * (this.empoweredTicks ? 2 : 1),
       poise: move.poise + 22 * charge,
     };
     this.swingHits.clear();
+    this.echoHits.clear();
+    this.refunded = false;
+    if (!charge) this.finisherReady = false;
     this.empoweredTicks = 0;
     this.combo = charge ? 0 : (this.combo + 1) % 3;
     this.comboUntil = this.combatTick + move.startup + move.active + move.recovery + 36;
-    this.onEvent(charge ? 'heavy' : 'swing');
+    if (charge) this.onEvent('heavy');
+    else if (move.motion === 'thrust' || move.motion === 'crush') this.onEvent(move.motion);
+    else this.onEvent(this.discipline === 'fang' ? 'slice' : 'swing');
   }
 
-  private hitWithSword(): void {
-    const swing = this.swing;
-    if (!swing) return;
-    const move = swordMoves[swing.move];
-    if (swing.age < move.startup || swing.age >= move.startup + move.active) return;
-    const first = swingAngle(swing, swing.age - 1) - swing.angle;
-    const last = swingAngle(swing) - swing.angle;
-    for (let index = this.enemies.count - 1; index >= 0; index--) {
-      const slot = this.enemies.active[index];
-      if (this.swingHits.has(this.enemies.id[slot]) || this.enemies.state[slot] === 5) continue;
-      const dx = this.enemies.x[slot] - this.player.x[0];
-      const dz = this.enemies.z[slot] - this.player.z[0];
+  private hitWithMelee(): void {
+    const action = this.swing ?? this.skill;
+    if (!action) return;
+    const sword = 'move' in action;
+    const move = sword ? action : skillMoves[action.kind];
+    const elapsed = action.age - move.startup;
+    if (elapsed < 0 || elapsed >= move.active) return;
+    if (this.skill?.kind === 'dragon') {
+      if (elapsed % DRAGON_INTERVAL) return;
+      this.onEvent('breath');
+      this.swingHits.clear();
+    }
+    const reach = this.skill?.kind === 'frost' ? (move.reach * (elapsed + 1)) / move.active : move.reach;
+    const sweep = sword && action.motion !== 'thrust';
+    const first = sweep ? swingAngle(action, action.age - 1) - action.angle : -move.arc / 2;
+    const last = sweep ? swingAngle(action) - action.angle : move.arc / 2;
+    const pool = this.enemies;
+    // 碎冰可能同时移除多个敌人，用网格中的槽位遍历，避开活动列表的交换删除。
+    const count = this.grid.query(this.player.x[0], this.player.z[0], reach + 0.7);
+    for (let index = 0; index < count; index++) {
+      const slot = this.grid.results[index];
+      if (!pool.id[slot] || this.swingHits.has(pool.id[slot]) || pool.state[slot] === 5) continue;
+      const dx = pool.x[slot] - this.player.x[0];
+      const dz = pool.z[slot] - this.player.z[0];
       const distance = Math.hypot(dx, dz);
-      if (
-        distance > move.reach + this.enemies.radius[slot] ||
-        !this.lineOfSight(this.enemies.x[slot], this.enemies.z[slot])
-      )
-        continue;
-      const angle = Math.atan2(Math.sin(Math.atan2(dz, dx) - swing.angle), Math.cos(Math.atan2(dz, dx) - swing.angle));
-      const margin = Math.asin(Math.min(1, this.enemies.radius[slot] / Math.max(0.001, distance)));
+      if (distance > reach + pool.radius[slot] || !this.lineOfSight(pool.x[slot], pool.z[slot])) continue;
+      const delta = Math.atan2(dz, dx) - action.angle;
+      const angle = Math.atan2(Math.sin(delta), Math.cos(delta));
+      const margin = Math.asin(Math.min(1, pool.radius[slot] / Math.max(0.001, distance)));
       if (angle < Math.min(first, last) - margin || angle > Math.max(first, last) + margin) continue;
-      this.swingHits.add(this.enemies.id[slot]);
-      const facing = (-dx * this.enemies.facingX[slot] - dz * this.enemies.facingZ[slot]) / Math.max(0.001, distance);
-      if (this.enemies.kind[slot] === 2 && this.enemies.state[slot] < 3 && facing > 0.5) {
-        this.damagePoise(slot, swing.poise / 2);
-        this.addVisual('block', this.enemies.x[slot], this.enemies.z[slot]);
+      this.swingHits.add(pool.id[slot]);
+      const facing = (-dx * pool.facingX[slot] - dz * pool.facingZ[slot]) / Math.max(0.001, distance);
+      if (this.skill?.kind !== 'dragon' && pool.kind[slot] === 2 && pool.state[slot] < 3 && facing > 0.5) {
+        const poise = sword ? action.poise : skillHits[action.kind].poise;
+        this.damagePoise(slot, sword && action.motion === 'crush' ? poise : poise / 2);
+        this.addVisual('block', pool.x[slot], pool.z[slot]);
         this.onEvent('block');
-      } else this.hitEnemy(slot, swing.damage, swing.move >= 2, swing.poise);
+      } else this.meleeDamage(slot, action);
+    }
+  }
+
+  private meleeDamage(slot: number, action: SwordSwing | SkillAction): void {
+    const pool = this.enemies;
+    const sword = 'move' in action;
+    let { damage, poise } = sword ? action : skillHits[action.kind];
+    const applyMark = !sword || (action.move === 2 && (this.discipline === 'fang' || this.boonIds.includes('final-mark')));
+    let reaction: Reaction | undefined;
+    if (this.discipline === 'fang' && applyMark) {
+      pool.mark[slot] += this.skill?.kind === 'return' ? 2 : 1;
+      if (pool.mark[slot] >= 3) {
+        reaction = 'bleed';
+        damage += 90;
+        if (this.skill?.kind === 'return' && this.boonIds.includes('fang-debt')) damage += 60;
+        if (this.boonIds.includes('fang-hunt') && !this.refunded) {
+          this.dashCooldown = 0;
+          this.restoreStamina(24);
+          this.refunded = true;
+        }
+      }
+    } else if (this.discipline === 'frost' && sword && pool.mark[slot]) {
+      reaction = 'shatter';
+      damage += 60;
+      poise += 30;
+      if (this.boonIds.includes('frost-edge')) this.finisherReady = true;
+      if (this.boonIds.includes('frost-echo')) this.shatterEcho(slot);
+    } else if (this.discipline === 'dragon' && (sword ? pool.mark[slot] : this.feastTicks)) {
+      reaction = 'ignite';
+      damage += 50;
+      if (sword && !this.refunded) {
+        this.dragonReady = this.boonIds.includes('dragon-coal');
+        this.restoreStamina(this.dragonReady ? 26 : 6);
+        this.refunded = true;
+      }
+      if (!sword) this.feastTicks = 0;
+    }
+    if (reaction) {
+      pool.mark[slot] = 0;
+      this.addVisual(reaction, pool.x[slot], pool.z[slot]);
+      this.onEvent(reaction);
+    }
+    // 终结斩先消费已有印记，再为下一刀上印。
+    if (applyMark && this.discipline !== 'fang' && (sword || !reaction)) pool.mark[slot] = 1;
+    if (reaction || applyMark) pool.markTicks[slot] = pool.mark[slot] ? 180 : 0;
+    this.hitEnemy(slot, damage, sword && action.move >= 2, poise);
+    if (reaction || applyMark) this.onEvent('hud');
+  }
+
+  private shatterEcho(source: number): void {
+    const pool = this.enemies;
+    const x = pool.x[source];
+    const z = pool.z[source];
+    for (let index = pool.count - 1; index >= 0; index--) {
+      const slot = pool.active[index];
+      if (slot === source || this.echoHits.has(pool.id[slot])) continue;
+      if (Math.hypot(pool.x[slot] - x, pool.z[slot] - z) > 2.4 || !this.lineOfSight(pool.x[slot], pool.z[slot], x, z))
+        continue;
+      this.echoHits.add(pool.id[slot]);
+      this.hitEnemy(slot, 45);
     }
   }
 
@@ -531,7 +742,15 @@ export class Simulation {
       const slot = this.enemies.active[index];
       if (this.enemies.flash[slot] > 0) this.enemies.flash[slot]--;
       if (this.enemies.state[slot] < 4) this.recoverPoise(this.enemies, slot);
+      if (this.enemies.markTicks[slot] && !--this.enemies.markTicks[slot]) {
+        this.enemies.mark[slot] = 0;
+        this.onEvent('hud');
+      }
       this.updateEnemyAction(slot);
+      if (this.discipline === 'frost' && this.enemies.mark[slot]) {
+        this.enemies.vx[slot] *= 0.5;
+        this.enemies.vz[slot] *= 0.5;
+      }
       this.move(this.enemies, slot);
       const distance = Math.hypot(this.enemies.x[slot] - this.player.x[0], this.enemies.z[slot] - this.player.z[0]);
       if (distance < this.enemies.radius[slot] + 0.3 && this.enemies.state[slot] < 3)
@@ -582,17 +801,10 @@ export class Simulation {
     }
   }
 
-  private lineOfSight(x: number, z: number): boolean {
-    const steps = Math.ceil(Math.hypot(this.player.x[0] - x, this.player.z[0] - z) * 5);
+  private lineOfSight(x: number, z: number, originX = this.player.x[0], originZ = this.player.z[0]): boolean {
+    const steps = Math.ceil(Math.hypot(originX - x, originZ - z) * 5);
     for (let step = 1; step <= steps; step++) {
-      if (
-        !canStand(
-          this.room,
-          x + ((this.player.x[0] - x) * step) / steps,
-          z + ((this.player.z[0] - z) * step) / steps,
-          0.05,
-        )
-      )
+      if (!canStand(this.room, x + ((originX - x) * step) / steps, z + ((originZ - z) * step) / steps, 0.05))
         return false;
     }
     return true;
@@ -668,6 +880,8 @@ export class Simulation {
       this.staggerTicks = 30;
       this.dashTicks = 0;
       this.cancelCharge();
+      this.skill = null;
+      this.returnTicks = 0;
       this.swing = null;
       this.combo = 0;
     }
@@ -678,6 +892,7 @@ export class Simulation {
     this.hitstop = 3;
     if (!this.player.hp[0]) {
       this.phase = 'dead';
+      this.clearSkills();
       this.chargeTicks = 0;
       this.swing = null;
     }
@@ -856,13 +1071,17 @@ export class Simulation {
 
   chooseBoon(id: string): void {
     if (this.phase !== 'reward') throw new Error('当前不能选择奖励');
-    if (!boonChoices(this.boonIds, this.roomX).some((boon) => boon.id === id)) throw new Error('该祝福不在本次奖励中');
+    if (!this.rewardChoices.some((boon) => boon.id === id)) throw new Error('该祝福不在本次奖励中');
     this.grantBoon(id);
     this.teleport(this.roomX + 1, 0);
   }
 
+  private get rewardChoices() {
+    return boonChoices(this.boonIds, this.roomX, this.discipline, this.seed);
+  }
+
   continueJourney(): void {
-    if (this.phase !== 'reward' || boonChoices(this.boonIds, this.roomX).length) throw new Error('请先选择祝福');
+    if (this.phase !== 'reward' || this.rewardChoices.length) throw new Error('请先选择祝福');
     this.teleport(this.roomX + 1, 0);
   }
 
@@ -891,7 +1110,7 @@ export class Simulation {
     this.player.poise[0] = this.player.maxPoise[0];
     this.player.poiseDelay[0] = 0;
     this.swing = null;
-    this.swingHits.clear();
+    this.clearSkills();
     this.combo = this.comboUntil = 0;
     this.stamina = STAMINA_MAX;
     this.staminaDelay = 0;
@@ -942,6 +1161,7 @@ export class Simulation {
     this.zones.length = 0;
     this.chargeTicks = this.empoweredTicks = 0;
     this.swing = null;
+    this.clearSkills();
     this.onEvent('clear');
   }
 
@@ -997,6 +1217,11 @@ export class Simulation {
       recoilTicks: this.recoilTicks,
       staggerTicks: this.staggerTicks,
       weapon: this.weapon,
+      discipline: this.discipline,
+      skill: this.skill && { ...this.skill },
+      returnTicks: this.returnTicks,
+      finisherReady: this.finisherReady,
+      dragonReady: this.dragonReady,
       stamina: this.stamina,
       staminaRecoveryTicks: this.staminaDelay,
       swing: this.swing ? { ...this.swing, bladeAngle: swingAngle(this.swing) } : null,
@@ -1022,7 +1247,7 @@ export class Simulation {
       })),
       projectiles: this.serialize(this.bullets),
       zones: this.zones.map((zone) => ({ ...zone })),
-      rewardChoices: this.phase === 'reward' ? boonChoices(this.boonIds, this.roomX).map((boon) => boon.id) : [],
+      rewardChoices: this.phase === 'reward' ? this.rewardChoices.map((boon) => boon.id) : [],
       boons: [...this.boonIds],
       gold: this.gold,
       kills: this.kills,
@@ -1057,6 +1282,8 @@ export class Simulation {
       maxPoise: pool.maxPoise[slot],
       poiseRecoveryTicks: pool.poiseDelay[slot],
       poiseDamage: pool.poiseDamage[slot],
+      mark: pool.mark[slot],
+      markTicks: pool.markTicks[slot],
     })).sort((first, second) => first.entityId - second.entityId);
   }
 }

@@ -1,5 +1,6 @@
 import { atom, createStore } from 'jotai/vanilla';
 import { calcPlayerStats } from '../content/boons';
+import { disciplines, type SkillAction } from '../content/skills';
 import type { Simulation, Phase } from '../engine/simulation';
 import type { Weapon } from '../content/weapons';
 
@@ -7,6 +8,8 @@ export const hpAtom = atom(100);
 export const poiseAtom = atom(40);
 export const staminaAtom = atom(100);
 export const weaponAtom = atom<Weapon>('greatsword');
+export const disciplineAtom = atom<(typeof disciplines)[number]>(disciplines[0]);
+export const skillAtom = atom<SkillAction['kind'] | 'ready' | null>(null);
 export const combatPromptAtom = atom('');
 export const goldAtom = atom(0);
 export const enemiesAtom = atom(0);
@@ -31,16 +34,27 @@ export function createUiBridge() {
       if (store.get(poiseAtom) !== simulation.player.poise[0]) store.set(poiseAtom, simulation.player.poise[0]);
       if (store.get(staminaAtom) !== simulation.stamina) store.set(staminaAtom, simulation.stamina);
       if (store.get(weaponAtom) !== simulation.weapon) store.set(weaponAtom, simulation.weapon);
+      if (store.get(disciplineAtom).id !== simulation.discipline) {
+        store.set(disciplineAtom, disciplines.find(({ id }) => id === simulation.discipline)!);
+      }
+      const skill = simulation.returnTicks > 0 ? 'ready' : simulation.skill?.kind ?? null;
+      if (store.get(skillAtom) !== skill) store.set(skillAtom, skill);
+      const { enemies, discipline } = simulation;
+      const active = enemies.active.subarray(0, enemies.count);
       let prompt = '';
       if (simulation.riposteTicks) prompt = '致命处决 · 全程无敌';
-      else if (simulation.getRiposteTarget() >= 0) prompt = '✦ 左键处决 · 松开连射后重新点击';
+      else if (simulation.getRiposteTarget() >= 0) prompt = '✦ 左键处决 · 长按时先松开再点';
       else if (simulation.staggerTicks) prompt = '韧性耗尽 · 短暂硬直';
-      else if (
-        simulation.enemies.active
-          .subarray(0, simulation.enemies.count)
-          .some((slot) => simulation.enemies.state[slot] === 4)
-      )
+      else if (active.some((slot) => enemies.state[slot] === 4))
         prompt = '✦ 敌人失衡 · 靠近金色弱点，点击左键处决';
+      else if (skill === 'ready') prompt = '折返命中叠两层血印 · 满三层血爆';
+      else if (!skill && simulation.finisherReady && simulation.weapon === 'greatsword')
+        prompt = '❄ 霜锋 · 左键直接使出坠钟';
+      else if (!skill && simulation.dragonReady) prompt = '✦ 炉心 · 按战技立即喷火';
+      else if (!skill && discipline !== 'fang' && active.some((slot) => enemies.mark[slot])) {
+        const key = simulation.weapon === 'focus' ? 'Q 换回主武器，左键' : '靠近后左键';
+        prompt = discipline === 'frost' ? `❄ ${key}碎冰削韧` : `✦ ${key}引燃烙印，回复精力`;
+      }
       if (store.get(combatPromptAtom) !== prompt) store.set(combatPromptAtom, prompt);
       if (store.get(goldAtom) !== simulation.gold) store.set(goldAtom, simulation.gold);
       if (store.get(enemiesAtom) !== simulation.enemies.count) store.set(enemiesAtom, simulation.enemies.count);

@@ -24,6 +24,8 @@ export class EntityPool {
   readonly maxPoise: Float32Array;
   readonly poiseDelay: Int32Array;
   readonly poiseDamage: Float32Array;
+  readonly mark: Uint8Array;
+  readonly markTicks: Uint16Array;
   private readonly free: Int32Array;
   private readonly index: Int32Array;
   private freeCount: number;
@@ -56,6 +58,8 @@ export class EntityPool {
     this.maxPoise = new Float32Array(capacity);
     this.poiseDelay = new Int32Array(capacity);
     this.poiseDamage = new Float32Array(capacity);
+    this.mark = new Uint8Array(capacity);
+    this.markTicks = new Uint16Array(capacity);
     this.index = new Int32Array(capacity).fill(-1);
     this.free = Int32Array.from({ length: capacity }, (_, slot) => capacity - slot - 1);
     this.freeCount = capacity;
@@ -73,6 +77,7 @@ export class EntityPool {
     this.kind[slot] = this.state[slot] = this.timer[slot] = this.attack[slot] = this.pierce[slot] = 0;
     this.facingX[slot] = this.facingZ[slot] = this.maxHp[slot] = 0;
     this.poise[slot] = this.maxPoise[slot] = this.poiseDelay[slot] = this.poiseDamage[slot] = 0;
+    this.mark[slot] = this.markTicks[slot] = 0;
     return slot;
   }
 

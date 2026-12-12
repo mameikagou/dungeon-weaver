@@ -5,6 +5,7 @@ await page.mouse.up({ button: 'right' });
 await page.keyboard.up('d');
 await page.keyboard.up('Space');
 await page.keyboard.up('e');
+await page.keyboard.up('f');
 await page.waitForFunction(() => window.__DEBUG__?.getState().ready);
 const checks = await page.evaluate(async () => {
   const debug = window.__DEBUG__;
@@ -40,10 +41,13 @@ expect(checks.frozen).toEqual(checks.split);
 expect(checks.rejected).toBe(true);
 globalThis.controlStage = '奖励选择';
 await expect(page.getByRole('heading', { name: '选择你的祝福' })).toBeVisible();
-await page.getByRole('button', { name: /回声石/ }).click();
+expect(checks.whole.rewardChoices).toHaveLength(3);
+const cards = page.locator('.boon-card');
+await expect(cards).toHaveCount(3);
+await cards.first().click();
 const rewarded = await page.evaluate(() => window.__DEBUG__.pause());
 expect(rewarded.room.id).toBe('ember-vault');
-expect(rewarded.boons).toContain('bounce');
+expect(rewarded.boons).toEqual([...checks.whole.boons, checks.whole.rewardChoices[0]]);
 
 await page.evaluate(() => {
   window.__DEBUG__.reset({ seed: 42, roomId: 'training-room' });
@@ -136,6 +140,7 @@ expect(slash.stamina).toBe(86);
 const combo = await page.evaluate(() => window.__DEBUG__.step(55));
 expect(combo.swing.move).toBe(2);
 expect(combo.stamina).toBe(48);
+await expect(page.getByRole('meter', { name: '精力' })).toHaveAttribute('aria-valuenow', '48');
 await page.mouse.up();
 await page.evaluate(() => window.__DEBUG__.step(40));
 await page.keyboard.down('e');
@@ -152,7 +157,99 @@ await page.keyboard.press('q');
 expect((await page.evaluate(() => window.__DEBUG__.getState())).weapon).toBe('focus');
 await page.keyboard.press('q');
 expect((await page.evaluate(() => window.__DEBUG__.getState())).weapon).toBe('greatsword');
+globalThis.controlStage = '两帧间轻点攻击与翻滚';
+await page.evaluate(() => window.__DEBUG__.reset({ seed: 42, roomId: 'training-room' }));
+await page.mouse.down();
+await page.mouse.up();
+expect((await page.evaluate(() => window.__DEBUG__.step(1))).swing.move).toBe(0);
+await page.evaluate(() => window.__DEBUG__.reset({ seed: 42, roomId: 'training-room' }));
+await page.keyboard.press('Space');
+const roll = await page.evaluate(() => window.__DEBUG__.step(1));
+expect(roll.dashTicks).toBeGreaterThan(0);
+expect(roll.stamina).toBe(76);
+
+globalThis.controlStage = '右键踏冰、长按龙焰与折返追击';
+for (const discipline of ['frost', 'dragon', 'fang']) {
+  await page.evaluate((discipline) => {
+    const debug = window.__DEBUG__;
+    debug.reset({ seed: 42, roomId: 'training-room', discipline });
+    debug.spawnEnemy('warden', 12.5, 7.5);
+  }, discipline);
+  await page.mouse.move(bounds.x + bounds.width * 0.68, bounds.y + bounds.height * 0.48);
+  if (discipline === 'dragon') await page.keyboard.down('f');
+  else {
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.up({ button: 'right' });
+  }
+  const strike = await page.evaluate(() => window.__DEBUG__.step(1));
+  expect(strike.skill.kind).toBe(discipline);
+  if (discipline === 'dragon') {
+    const breath = await page.evaluate(() => window.__DEBUG__.step(35));
+    await page.keyboard.up('f');
+    expect(breath.enemies[0].mark).toBe(1);
+    expect(breath.damageDealt).toBeGreaterThan(12);
+  } else if (discipline === 'fang') {
+    await page.mouse.move(bounds.x + bounds.width * 0.67, bounds.y + bounds.height * 0.48);
+    const retreat = await page.evaluate(() => window.__DEBUG__.step(16));
+    expect(retreat.returnTicks).toBeGreaterThan(0);
+    expect(retreat.player.x).toBeLessThan(strike.player.x);
+    await page.keyboard.press('f');
+    const counter = await page.evaluate(() => window.__DEBUG__.step(16));
+    expect(counter.player.x).toBeGreaterThan(retreat.player.x);
+    expect(counter.enemies[0].mark).toBe(0);
+    expect(counter.damageDealt).toBe(174);
+  } else {
+    const frost = await page.evaluate(() => window.__DEBUG__.step(23));
+    expect(frost.enemies[0].mark).toBe(1);
+    expect(frost.damageDealt).toBe(28);
+  }
+}
+globalThis.controlStage = '刻誓连段与战技提示';
+for (const [discipline, boon, hint] of [
+  ['frost', 'frost-edge', '霜锋'],
+  ['dragon', 'dragon-coal', '炉心'],
+  ['fang', 'fang-debt', '折返命中'],
+]) {
+  await page.evaluate(({ discipline, boon }) => {
+    const debug = window.__DEBUG__;
+    debug.reset({ seed: 42, roomId: 'training-room', discipline });
+    debug.spawnEnemy('warden', discipline === 'dragon' ? 13 : 12.5, 7.5);
+    debug.grantBoon('final-mark');
+    debug.grantBoon(boon);
+  }, { discipline, boon });
+  await page.mouse.move(bounds.x + bounds.width * 0.68, bounds.y + bounds.height * 0.48);
+  if (discipline === 'frost') {
+    await page.keyboard.press('f');
+    await page.evaluate(() => window.__DEBUG__.step(35));
+  }
+  await page.mouse.down();
+  const windowOpen = await page.evaluate((ticks) => window.__DEBUG__.step(ticks),
+    { frost: 14, dragon: 104, fang: 66 }[discipline]);
+  await expect(page.locator('.combat-hint')).toContainText(hint);
+  if (discipline === 'frost') {
+    expect(windowOpen.finisherReady).toBe(true);
+    const followup = await page.evaluate(() => window.__DEBUG__.step(36));
+    expect(followup.swing.name).toBe('坠钟');
+    expect(followup.damageDealt).toBe(248);
+    expect(followup.enemies[0].mark).toBe(1);
+  } else {
+    if (discipline === 'dragon') expect(windowOpen.dragonReady).toBe(true);
+    else {
+      expect(windowOpen.player.x).toBeCloseTo(9.75);
+      expect(windowOpen.swing.move).toBe(0);
+      await expect(page.locator('.skill-hint.ready')).toContainText('按下折返');
+    }
+    await page.keyboard.press('f');
+    const followup = await page.evaluate(() => window.__DEBUG__.step(6));
+    expect(followup.skill?.kind).toBe(discipline === 'dragon' ? 'dragon' : 'return');
+    expect(followup.damageDealt).toBe(322);
+  }
+  await page.mouse.up();
+}
 return {
+  weaponCombos: true,
+  weaponSkills: true,
+  shortPresses: true,
   browserMatchesBun: true,
   splitStepMatches: true,
   pausedStateFrozen: true,

@@ -6,9 +6,9 @@ const recoveringStamina = new WeakMap<Simulation, boolean>();
 
 export function driveBot(simulation: Simulation): void {
   if (simulation.phase === 'reward') {
-    const choices = boonChoices(simulation.boonIds, simulation.roomX);
-    const priority = ['split-shot', 'dash-shot', 'reset-dash', 'trail', 'bounce', 'ricochet'];
-    const choice = priority.find((id) => choices.some((boon) => boon.id === id));
+    const choices = boonChoices(simulation.boonIds, simulation.roomX, simulation.discipline, simulation.seed);
+    const priority = ['split-shot', 'dash-shot', 'reset-dash', 'riposte-surge', 'trail', 'bounce', 'ricochet'];
+    const choice = priority.find((id) => choices.some((boon) => boon.id === id)) ?? choices[0]?.id;
     if (choice) simulation.chooseBoon(choice);
     else simulation.continueJourney();
   }

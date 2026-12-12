@@ -1,58 +1,44 @@
 import { useEffect, useRef, useState } from 'react';
 import { Provider, useAtomValue, useStore } from 'jotai';
-import { boons, boonChoices } from '../content/boons';
+import { boons, boonChoices, boonDescription } from '../content/boons';
 import { dungeonRooms } from '../content/rooms';
 import { enemyTypes } from '../content/enemies';
+import { disciplines, skillMoves, type Discipline } from '../content/skills';
+import { ROLL_COST, STAMINA_MAX } from '../content/weapons';
 import { GameRuntime } from '../runtime';
+import { art } from '../view/art';
 import {
-  createUiBridge,
-  hpAtom,
-  poiseAtom,
-  staminaAtom,
-  weaponAtom,
-  combatPromptAtom,
-  goldAtom,
-  enemiesAtom,
-  boonsAtom,
-  roomAtom,
-  floorAtom,
-  waveAtom,
-  hintAtom,
-  bossHpAtom,
-  phaseAtom,
-  pausedAtom,
-  startedAtom,
-  mutedAtom,
-  computedStatsAtom,
+  createUiBridge, hpAtom, poiseAtom, staminaAtom, weaponAtom, combatPromptAtom, disciplineAtom, skillAtom,
+  goldAtom, enemiesAtom, boonsAtom, roomAtom, floorAtom, waveAtom, hintAtom,
+  bossHpAtom, phaseAtom, pausedAtom, startedAtom, mutedAtom, computedStatsAtom,
 } from './store';
+
+const techniques = { frost: '踏冰追斩', dragon: '长按扫火', fang: '再按折返' };
+
+function skillCost(id: Discipline) {
+  const cost = skillMoves[id].cost;
+  if (id === 'dragon') return `${cost} 精力起`;
+  if (id === 'fang') return `${cost} + ${skillMoves.return.cost} 精力`;
+  return `${cost} 精力`;
+}
 
 function Vitality() {
   const hp = useAtomValue(hpAtom);
-  const poise = useAtomValue(poiseAtom);
   const stamina = useAtomValue(staminaAtom);
+  const poise = useAtomValue(poiseAtom);
   return (
-    <div className="vitality">
-      <div className="flex justify-between text-xs tracking-widest">
-        <span>生命 · VITALITY</span>
-        <span>{hp} / 100</span>
-      </div>
-      <div className="health-track">
-        <div style={{ width: `${hp}%` }} />
-      </div>
-      <div className="mt-2 text-xs text-amber-200">韧性 {poise} / 40</div>
-      <div className="mt-3 flex justify-between text-xs">
-        <span>精力 · STAMINA</span>
-        <span>{stamina} / 100</span>
-      </div>
-      <div
-        className="stamina-track"
-        role="meter"
-        aria-label="精力"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={stamina}
-      >
-        <div style={{ width: `${stamina}%` }} />
+    <div className="flex items-center">
+      <img className="portrait" src={art.portrait.src} alt="" />
+      <div className="vitals grid">
+        {([['生命', hp, 100], ['精力', stamina, STAMINA_MAX], ['韧性', poise, 40]] as const).map(([label, value, max]) => (
+          <div className="flex items-center gap-2" key={label}>
+            <span>{label}</span>
+            <div className="track grow" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={max} aria-valuenow={value}>
+              <div style={{ width: `${value / max * 100}%` }} />
+            </div>
+            <span className="w-[2em] text-right tabular-nums">{value}</span>
+          </div>
+        ))}
       </div>
     </div>
   );
@@ -65,23 +51,28 @@ function Journey() {
   const wave = useAtomValue(waveAtom);
   return (
     <div className="text-right">
-      <div className="eyebrow">THE MOSSBOUND DESCENT</div>
-      <div className="mt-1 text-lg">
-        {room}{' '}
-        <span className="text-sm text-stone-400">
-          0{floor + 1} / 0{dungeonRooms.length}
-        </span>
-      </div>
-      <div className="mt-2 text-xs text-stone-400">
-        {wave} · 敌人 {enemies}
-        <div className="mt-2 text-emerald-200">
-          {dungeonRooms.map((room, index) => (
-            <span key={room.id} className="ml-2">
-              {index === floor ? '◆' : '◇'}
-            </span>
-          ))}
+      <div className="room-title">{room}</div>
+      <div className="mt-0.5 flex items-center justify-end gap-3">
+        <div className="steps flex gap-1.5" aria-label={`第 ${floor + 1} 间，共 ${dungeonRooms.length} 间`}>
+          {dungeonRooms.map((entry, index) => <i key={entry.id} className={index <= floor ? 'filled' : ''} />)}
         </div>
+        <span>{wave} · 敌人 {enemies}</span>
       </div>
+    </div>
+  );
+}
+
+function BossBar() {
+  const bossHp = useAtomValue(bossHpAtom);
+  const boss = enemyTypes[3];
+  if (bossHp <= 0) return null;
+  return (
+    <div className="boss-bar absolute">
+      <div className="flex justify-between">
+        <span>{boss.name}{bossHp < boss.hp / 2 && ' · 狂怒'}</span>
+        <span>{Math.ceil(bossHp)}</span>
+      </div>
+      <div className="track"><div style={{ width: `${bossHp / boss.hp * 100}%` }} /></div>
     </div>
   );
 }
@@ -89,21 +80,25 @@ function Journey() {
 function CombatCaption() {
   const hint = useAtomValue(hintAtom);
   const prompt = useAtomValue(combatPromptAtom);
-  const bossHp = useAtomValue(bossHpAtom);
+  const { id, skill } = useAtomValue(disciplineAtom);
+  const action = useAtomValue(skillAtom);
+  const stamina = useAtomValue(staminaAtom);
+  const ready = action === 'ready';
+  const cost = ready ? skillMoves.return.cost : skillMoves[id].cost;
+  let cue = techniques[id];
+  if (ready) cue = stamina >= cost ? '瞄准，按下折返' : '精力不足，无法折返';
+  else if (action === 'fang') cue = '松开，准备折返';
+  else if (action === 'return') cue = '折返追击';
+  else if (action === 'dragon') cue = '移动鼠标扫火';
+  else if (action === 'frost') cue = '接一剑碎冰';
   return (
-    <>
-      {bossHp > 0 && (
-        <div className="boss-bar">
-          <div>
-            {bossHp < enemyTypes[3].hp / 2 ? '苔冠守望者 · 狂怒' : '苔冠守望者'} <span>{Math.ceil(bossHp)}</span>
-          </div>
-          <div className="health-track">
-            <div style={{ width: `${(bossHp / enemyTypes[3].hp) * 100}%` }} />
-          </div>
-        </div>
-      )}
-      <div className="combat-hint">{prompt || hint}</div>
-    </>
+    <div className="caption text-center">
+      <div className={`combat-hint ${prompt ? 'prompt' : ''}`}>{prompt || hint}</div>
+      <div className={`skill-hint ${ready ? 'ready' : ''}`}>
+        <kbd>右键 / F</kbd> {skill} · {cue}
+        <span className={stamina < cost ? 'text-red-300' : ''}>{ready ? `${cost} 精力` : skillCost(id)}</span>
+      </div>
+    </div>
   );
 }
 
@@ -111,224 +106,219 @@ function Inventory() {
   const gold = useAtomValue(goldAtom);
   const ids = useAtomValue(boonsAtom);
   const stats = useAtomValue(computedStatsAtom);
-  const weapon = useAtomValue(weaponAtom);
+  const { id, name } = useAtomValue(disciplineAtom);
+  const focus = useAtomValue(weaponAtom) === 'focus';
   return (
     <div className="inventory">
-      <div className="text-xs text-amber-200">◇ {gold} 碎光</div>
-      <div className="flex gap-2">
-        {ids.length ? (
-          ids.map((id) => {
-            const boon = boons.find((boon) => boon.id === id)!;
-            return (
-              <span className="relic" title={boon.description} key={id}>
-                {boon.icon}
-              </span>
-            );
-          })
-        ) : (
-          <span className="text-xs text-stone-400">祝福尚未降临</span>
-        )}
+      <div className="flex items-center gap-2">
+        {ids.map((boonId) => {
+          const boon = boons.find((entry) => entry.id === boonId)!;
+          return <img className="relic" title={boonDescription(boon, id)} alt={boon.name} key={boonId} src={art[boonId].src} />;
+        })}
       </div>
-      <div className="text-xs text-stone-400">
-        {weapon === 'greatsword' ? '大剑 · 三段连击 / 蓄力重斩' : `灵弹 ${stats.damage} × ${stats.shots}`} · Q 切换
+      <div className="flex items-center gap-3">
+        <div className="weapon-icon"><img src={art[focus ? 'focus' : `${id}-blade`].src} alt="" /></div>
+        <div>
+          <div className="flex items-center gap-2">
+            {focus ? `灵弹 ${stats.damage} × ${stats.shots}` : name}<kbd>Q</kbd>
+          </div>
+          <div className="mt-0.5 text-[#ffda8a]">✧ {gold} 碎光</div>
+        </div>
       </div>
     </div>
   );
 }
 
-function Overlay({ runtime }: { runtime: GameRuntime | null }) {
-  const started = useAtomValue(startedAtom);
-  const phase = useAtomValue(phaseAtom);
-  const paused = useAtomValue(pausedAtom);
+function Controls({ runtime }: { runtime: GameRuntime }) {
+  const store = useStore();
+  const muted = useAtomValue(mutedAtom);
+  return (
+    <div className="controls flex items-center gap-3">
+      <button
+        aria-label={muted ? '开启声音' : '静音'}
+        onClick={() => {
+          runtime.audio.muted = !muted;
+          store.set(mutedAtom, !muted);
+        }}
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <path d="M4 9h4l5-4v14l-5-4H4z" />
+          <path d={muted ? 'M16 9l6 6m0-6-6 6' : 'M16 9q3 3 0 6m3-9q6 6 0 12'} />
+        </svg>
+      </button>
+      <button onClick={() => runtime.pause(true)}><kbd>Esc</kbd> 暂停</button>
+    </div>
+  );
+}
+
+function Reward({ runtime }: { runtime: GameRuntime }) {
   const owned = useAtomValue(boonsAtom);
   const floor = useAtomValue(floorAtom);
-  const choices = boonChoices(owned, floor);
-  if (!runtime || (started && phase === 'playing' && !paused)) return null;
-  if (phase === 'reward')
-    return (
-      <div className="overlay">
-        <section className="reward-panel">
-          <div className="eyebrow">A GIFT FROM THE DEPTHS</div>
-          <h1>选择你的祝福</h1>
-          <p>恢复 12 点生命。组合弹幕与突进祝福，走向下一间密室。</p>
-          <div className="boon-grid">
-            {choices.map((boon) => (
-              <button
-                className="boon-card"
-                key={boon.id}
-                onClick={() => {
-                  runtime.simulation.chooseBoon(boon.id);
-                  runtime.pause(false);
-                }}
-              >
-                <span className="boon-symbol">{boon.icon}</span>
-                <strong>{boon.name}</strong>
-                <span>{boon.description}</span>
-                <small>{boon.route} · 拾取祝福 ↗</small>
-              </button>
-            ))}
-          </div>
-          {!choices.length && (
+  const discipline = useAtomValue(disciplineAtom);
+  const choices = boonChoices(owned, floor, discipline.id, runtime.simulation.seed);
+  return (
+    <div className="overlay">
+      <section className="reward-panel w-full max-w-4xl text-center">
+        <div className="eyebrow">{discipline.name} · {discipline.skill}</div>
+        <h1>选择你的祝福</h1>
+        <p>生命恢复 12 点 · 下一站 {dungeonRooms[floor + 1]?.name}</p>
+        <div className="boon-grid flex justify-center">
+          {choices.map((boon) => (
             <button
-              className="primary"
+              className="boon-card flex flex-col items-center"
+              data-specialty={boon.discipline}
+              key={boon.id}
               onClick={() => {
-                runtime.simulation.continueJourney();
+                runtime.simulation.chooseBoon(boon.id);
                 runtime.pause(false);
               }}
             >
-              继续深入 →
+              <img src={art[boon.id].src} alt="" />
+              <strong>{boon.name}</strong>
+              <span className="grow">{boonDescription(boon, discipline.id)}</span>
+              <small>✧　{boon.discipline ? `${discipline.name}专属` : boon.route}　✧</small>
             </button>
-          )}
-        </section>
-      </div>
-    );
-  let title = '苔光地牢';
-  let description = '穿过沉睡的回廊，让微光成为你的武器。';
-  let action = '进入地牢';
-  if (started) {
-    title = '稍作停留';
-    description = '深处的微光，正在等待你。';
-    action = '继续探索';
-  }
-  if (phase === 'dead') {
-    title = '微光暂熄';
-    description = '每一次深入，都会留下新的回响。';
-    action = '再次出发';
-  }
-  if (phase === 'won') {
-    title = '地牢重现微光';
-    description = '六间密室已经净化，苔冠守望者重归宁静。';
-    action = '再探索一次';
-  }
-  return (
-    <div className="overlay">
-      <section className="welcome">
-        <div className="crest">✦</div>
-        <div className="eyebrow">DUNGEON WEAVER</div>
-        <h1>{title}</h1>
-        <p>{description}</p>
-        <button
-          className="primary"
-          onClick={() => {
-            if (phase === 'won' || phase === 'dead') runtime.reset();
-            runtime.start();
-          }}
-        >
-          {action} <span>→</span>
-        </button>
-        <div className="instructions">
-          <span>
-            <kbd>E</kbd> 按住蓄力 / 松开重击
-          </span>
-          <span>
-            <kbd>W A S D</kbd> 移动
-          </span>
-          <span>
-            <kbd>鼠标</kbd> 瞄准 / 按住左键攻击
-          </span>
-          <span>
-            <kbd>空格</kbd> 翻滚 · 消耗精力
-          </span>
-          <span>
-            <kbd>左键</kbd> 靠近失衡敌人，点击处决
-          </span>
-          <span>
-            <kbd>Q</kbd> 大剑 / 灵弹
-          </span>
+          ))}
         </div>
+        {!choices.length && (
+          <button
+            className="primary"
+            onClick={() => {
+              runtime.simulation.continueJourney();
+              runtime.pause(false);
+            }}
+          >继续深入</button>
+        )}
       </section>
     </div>
   );
 }
 
-function Controls({ runtime }: { runtime: GameRuntime | null }) {
-  const store = useStore();
-  const muted = useAtomValue(mutedAtom);
+function Screen({ runtime }: { runtime: GameRuntime | null }) {
+  const started = useAtomValue(startedAtom);
+  const phase = useAtomValue(phaseAtom);
   const paused = useAtomValue(pausedAtom);
+  if (phase === 'reward') return runtime && <Reward runtime={runtime} />;
+  if (started && runtime && phase === 'playing' && !paused) {
+    return (
+      <div className="hud pointer-events-none absolute inset-0">
+        <header className="flex items-center justify-between"><Vitality /><BossBar /><Journey /></header>
+        <footer className="absolute grid items-end">
+          <Inventory />
+          <CombatCaption />
+          <Controls runtime={runtime} />
+        </footer>
+      </div>
+    );
+  }
+  const title = { playing: '苔光地牢', dead: '微光暂熄', won: '长夜破晓' }[phase];
+  return <Armory runtime={runtime} title={title} canResume={started && phase === 'playing'} />;
+}
+
+function Armory({ runtime, title, canResume }: { runtime: GameRuntime | null; title: string; canResume: boolean }) {
+  const equipped = useAtomValue(disciplineAtom);
+  const [selected, select] = useState<(typeof disciplines)[number]>(disciplines[0]);
+  const [choosing, setChoosing] = useState(!canResume);
+  const current = choosing ? selected : equipped;
   return (
-    <div className="flex gap-2">
-      <button
-        className="control"
-        onClick={() => {
-          if (!runtime) return;
-          runtime.audio.muted = !muted;
-          store.set(mutedAtom, !muted);
-        }}
-      >
-        {muted ? '开启声音' : '静音'}
-      </button>
-      <button className="control" onClick={() => runtime?.pause(!paused)}>
-        {paused ? '继续' : '暂停'}
-      </button>
+    <div className={choosing ? 'overlay title-screen' : 'overlay pause-screen'}>
+      <section className="welcome text-center">
+        <div className="crest" aria-hidden="true">
+          <svg viewBox="0 0 88 48" fill="none" stroke="currentColor" strokeWidth="1.25">
+            <path d="M44 3c-6 13-4 24-17 32l17 6 17-6C48 27 50 16 44 3ZM24 20l6 4-6 4-6-4zM64 20l6 4-6 4-6-4zM9 24h9m52 0h9M32 9l4 6m20-6-4 6" />
+            <path fill="currentColor" d="M44 19l-3 13 3 3 3-3zM44 44l1 1-1 1-1-1z" />
+          </svg>
+        </div>
+        <h1>{choosing ? title : '稍作停留'}</h1>
+        {choosing && canResume ? <p className="warning">进入地牢将放弃本局</p> : <div className="eyebrow">DUNGEON WEAVER</div>}
+        {choosing ? (
+          <div className="armory grid grid-cols-3" role="group" aria-label="选择兵器">
+            {disciplines.map((weapon) => (
+              <button
+                key={weapon.id}
+                aria-label={weapon.name}
+                aria-description={weapon.description}
+                aria-pressed={weapon === selected}
+                onClick={() => select(weapon)}
+              >
+                <img src={art[weapon.id].src} alt="" />
+                <strong>{weapon.name}</strong>
+                <small>{weapon.melee}</small>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="equipped">
+            <img src={art[current.id].src} alt="" />
+            <strong>{current.name}</strong>
+          </div>
+        )}
+        <div className="technique" aria-live="polite">
+          <div><kbd>右键 / F</kbd><strong>{current.skill}</strong>{skillCost(current.id)}</div>
+          <p>{current.description}</p>
+        </div>
+        {choosing && (
+          <button
+            className="primary"
+            disabled={!runtime}
+            onClick={() => {
+              if (!runtime) return;
+              runtime.reset(crypto.getRandomValues(new Uint32Array(1))[0], 'moss-hall', selected.id);
+              runtime.start();
+            }}
+          >{runtime ? '进入地牢' : '正在载入'}</button>
+        )}
+        {canResume && (
+          <>
+            <button className={choosing ? 'secondary' : 'primary'} onClick={() => runtime?.pause(false)}>继续探索</button>
+            {!choosing && <button className="secondary" onClick={() => setChoosing(true)}>重选兵器</button>}
+          </>
+        )}
+      </section>
+      <div className="instructions absolute flex flex-wrap justify-center">
+        <span><kbd>WASD</kbd>移动</span>
+        <span><kbd>左键</kbd>按住连斩 / 点按处决</span>
+        <span><kbd>右键 / F</kbd>战技</span>
+        <span><kbd>E</kbd>按住蓄力</span>
+        <span><kbd>空格</kbd>翻滚 · {ROLL_COST} 精力</span>
+        <span><kbd>Q</kbd>主武器 / 灵弹</span>
+      </div>
     </div>
   );
 }
 
-function Game() {
+export default function Game() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [bridge] = useState(createUiBridge);
   const [runtime, setRuntime] = useState<GameRuntime | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
-    let game: GameRuntime;
-    try {
-      game = new GameRuntime(canvas.current!, bridge);
-    } catch (error) {
-      setError(String(error));
-      return;
-    }
-    setRuntime(game);
-    let disposed = false;
+    let game: GameRuntime | undefined;
     let cleanupDebug: (() => void) | undefined;
-    if (import.meta.env.DEV)
-      void import('../debug').then((module) => {
-        if (!disposed) cleanupDebug = module.installDebug(game);
-      });
+    let disposed = false;
+    async function load() {
+      await Promise.all(Object.values(art).map((image) => image.decode()));
+      if (disposed) return;
+      game = new GameRuntime(canvas.current!, bridge);
+      setRuntime(game);
+      if (import.meta.env.DEV) {
+        const { installDebug } = await import('../debug');
+        if (!disposed) cleanupDebug = installDebug(game);
+      }
+    }
+    void load().catch((error) => setError(String(error)));
     return () => {
       disposed = true;
       cleanupDebug?.();
-      game.dispose();
+      game?.dispose();
     };
   }, [bridge]);
   return (
     <Provider store={bridge.store}>
-      <main className="game-shell">
+      <main className="game-shell relative overflow-hidden">
         <canvas ref={canvas} aria-label="苔光地牢战斗场景" />
-        <header className="hud">
-          <div>
-            <div className="brand">
-              ✦ <span>DUNGEON WEAVER</span>
-            </div>
-            <Vitality />
-          </div>
-          <Journey />
-        </header>
-        <CombatCaption />
-        <div className="floor-caption">
-          <span>01 — THE UNDERGROWTH</span>
-          <span>FOLLOW THE LIGHT</span>
-        </div>
-        <footer className="hud-bottom">
-          <Inventory />
-          <div className="bottom-right">
-            <Controls runtime={runtime} />
-            <span className="text-xs text-stone-500">
-              WASD 移动 · 左键连击 / 处决 · E 蓄力 · 空格翻滚 · Q 换武器 · ESC 暂停
-            </span>
-          </div>
-        </footer>
-        <Overlay runtime={runtime} />
-        {error && (
-          <div className="overlay">
-            <section className="welcome">
-              <h1>画面初始化失败</h1>
-              <p role="alert">{error}</p>
-            </section>
-          </div>
-        )}
+        {error ? <div className="overlay" role="alert">画面初始化失败　{error}</div> : <Screen runtime={runtime} />}
       </main>
     </Provider>
   );
 }
-
-export default Game;

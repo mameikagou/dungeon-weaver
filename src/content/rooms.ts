@@ -125,7 +125,7 @@ export const rooms = [
     ],
   },
   {
-    id: 'training-room', name: '静谧庭院', waves: 1, hint: '左键三段连击 · E 蓄力重斩 · 空格翻滚 · Q 大剑 / 灵弹。',
+    id: 'training-room', name: '静谧庭院', waves: 1, hint: '左键三段连击 · E 蓄力重斩 · 空格翻滚 · Q 切换主武器与灵弹。',
     rows: [
       '####################',
       '#..................#',

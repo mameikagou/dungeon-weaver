@@ -1,687 +1,310 @@
-import * as THREE from 'three';
-import { BloomEffect, EffectComposer, EffectPass, RenderPass } from 'postprocessing';
-import type { EntityPool } from '../engine/pool';
-import { RIPOSTE_TICKS, type Simulation } from '../engine/simulation';
-import { ROOM_HEIGHT, ROOM_WIDTH } from '../content/rooms';
 import { enemyTypes } from '../content/enemies';
-import { swordMoves, swingAngle, ROLL_TICKS } from '../content/weapons';
+import { ROOM_HEIGHT, ROOM_WIDTH } from '../content/rooms';
+import { skillMoves } from '../content/skills';
+import { ROLL_TICKS, swingAngle, swordMoves } from '../content/weapons';
+import { RETURN_TICKS, RIPOSTE_TICKS, type Simulation } from '../engine/simulation';
+import { wardenFrame } from './warden';
+import { art } from './art';
+import { drawAtmosphere, drawMark, drawProjectiles, drawSlash, drawWarning, drawZones, glow, ring } from './effects';
+import { heroFrame, rollFrame, skillFrame } from './hero';
+import { drawDragon, drawSkill, fangAngle } from './skills';
 
-function drawKnight(context: CanvasRenderingContext2D, left: number, frame: number): void {
-  const bob = [0, -1, 0, 1][frame];
-  const hem = [-2, 1, 2, -1][frame];
-  context.save();
-  context.translate(left, bob);
-  context.fillStyle = '#141b28';
-  context.beginPath();
-  context.moveTo(22, 24);
-  context.lineTo(42, 24);
-  context.lineTo(53 + hem, 56);
-  context.lineTo(36, 51);
-  context.lineTo(29, 59);
-  context.lineTo(10 + hem, 55);
-  context.closePath();
-  context.fill();
-  context.strokeStyle = '#a88f5e';
-  context.lineWidth = 2;
-  context.stroke();
-  context.fillStyle = '#30414e';
-  context.fillRect(24, 28, 17, 21);
-  context.fillStyle = '#48545c';
-  context.fillRect(23, 51 + (frame % 2) * 2, 8, 8);
-  context.fillRect(35, 53 - (frame % 2) * 2, 8, 8);
-  context.fillStyle = '#899da2';
-  context.beginPath();
-  context.moveTo(20, 15);
-  context.lineTo(31, 3);
-  context.lineTo(44, 15);
-  context.lineTo(42, 30);
-  context.lineTo(23, 30);
-  context.closePath();
-  context.fill();
-  context.fillStyle = '#c5d3cc';
-  context.fillRect(30, 8, 3, 22);
-  context.fillStyle = '#101a23';
-  context.fillRect(22, 18, 20, 7);
-  context.fillStyle = '#d1fff0';
-  context.fillRect(24, 20, 5, 2);
-  context.fillRect(35, 20, 5, 2);
-  context.fillStyle = '#a88f5e';
-  context.fillRect(21, 31, 23, 3);
-  context.restore();
-}
+// 六张底图共用同一圈金边，内沿对应房间外墙的内侧。
+const floor = { left: 0.1, top: 0.168, width: 0.8, height: 0.625 };
+const stageWidth = (ROOM_WIDTH - 2) / floor.width;
+const stageDepth = (ROOM_HEIGHT - 2) / floor.height;
+const left = 1 - floor.left * stageWidth;
+const top = 1 - floor.top * stageDepth;
 
-function makeSword(): THREE.Group {
-  const sword = new THREE.Group();
-  const blade = new THREE.Mesh(
-    new THREE.BoxGeometry(1.5, 0.08, 0.22),
-    new THREE.MeshBasicMaterial({ color: '#c5d3cc' }),
-  );
-  blade.position.x = 1;
-  const guard = new THREE.Mesh(
-    new THREE.BoxGeometry(0.12, 0.14, 0.6),
-    new THREE.MeshBasicMaterial({ color: '#ad945c' }),
-  );
-  guard.position.x = 0.25;
-  const grip = new THREE.Mesh(
-    new THREE.BoxGeometry(0.4, 0.12, 0.12),
-    new THREE.MeshBasicMaterial({ color: '#493d32' }),
-  );
-  sword.add(blade, guard, grip);
-  return sword;
-}
-
-function spriteAtlas(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 320;
-  const context = canvas.getContext('2d')!;
-  for (let kind = 0; kind < 5; kind++) {
-    context.save();
-    context.translate(0, kind * 64);
-    for (let frame = 0; frame < 4; frame++) {
-      const left = frame * 64;
-      if (kind === 0) {
-        drawKnight(context, left, frame);
-        continue;
-      }
-      const bob = [0, -2, 0, 2][frame];
-      context.fillStyle = '#ffffff';
-      context.beginPath();
-      context.moveTo(left + 12, 54);
-      context.quadraticCurveTo(left + 6, 14 + bob, left + 31, 9 + bob);
-      context.quadraticCurveTo(left + 58, 14 + bob, left + 52, 54);
-      context.lineTo(left + 41, 49 + bob);
-      context.lineTo(left + 31, 55);
-      context.lineTo(left + 22, 49 + bob);
-      context.fill();
-      context.fillStyle = '#192934';
-      context.fillRect(left + 21, 28 + bob, 7, 9);
-      context.fillRect(left + 37, 28 + bob, 7, 9);
-      context.fillStyle = '#ffffff';
-      context.fillRect(left + 23, 29 + bob, 3, 3);
-      context.fillRect(left + 39, 29 + bob, 3, 3);
-      if (kind === 1) {
-        context.beginPath();
-        context.moveTo(left + 15, 22);
-        context.lineTo(left + 5, 5);
-        context.lineTo(left + 27, 15);
-        context.moveTo(left + 38, 15);
-        context.lineTo(left + 59, 5);
-        context.lineTo(left + 49, 23);
-        context.fill();
-      } else if (kind === 2) {
-        context.beginPath();
-        context.moveTo(left + 3, 23);
-        context.lineTo(left + 31, 1);
-        context.lineTo(left + 61, 23);
-        context.fill();
-        context.fillRect(left + 4, 42 + bob, 12, 12);
-      } else if (kind === 3) {
-        context.fillRect(left + 9, 14, 46, 10);
-        context.fillRect(left + 9, 13, 8, 33);
-        context.fillStyle = '#344355';
-        context.fillRect(left + 21, 29 + bob, 25, 4);
-      } else {
-        context.beginPath();
-        context.moveTo(left + 10, 21);
-        context.lineTo(left + 8, 2);
-        context.lineTo(left + 22, 12);
-        context.lineTo(left + 32, 0);
-        context.lineTo(left + 43, 12);
-        context.lineTo(left + 57, 2);
-        context.lineTo(left + 54, 21);
-        context.fill();
-      }
-    }
-    context.restore();
-  }
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.magFilter = THREE.NearestFilter;
-  texture.minFilter = THREE.NearestFilter;
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
-}
-
-function makeActors(capacity: number, texture: THREE.Texture) {
-  const geometry = new THREE.PlaneGeometry(1, 1);
-  const flash = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1);
-  const lean = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1);
-  const kind = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1);
-  geometry.setAttribute('aFlash', flash);
-  geometry.setAttribute('aLean', lean);
-  geometry.setAttribute('aKind', kind);
-  const material = new THREE.ShaderMaterial({
-    uniforms: { uAtlas: { value: texture }, uTick: { value: 0 } },
-    vertexShader: `
-      attribute float aFlash;
-      attribute float aLean;
-      attribute float aKind;
-      uniform float uTick;
-      varying vec2 vUv;
-      varying vec3 vTint;
-      varying float vFlash;
-      void main() {
-        float frame = mod(floor(uTick / 9.0), 4.0);
-        vUv = vec2((uv.x + frame) / 4.0, (uv.y + 4.0 - aKind) / 5.0);
-        vTint = instanceColor;
-        vFlash = aFlash;
-        vec3 point = position;
-        point.x += aLean * (point.y + 0.5) * 0.13;
-        point.y *= 1.0 + sin(uTick * 0.3) * abs(aLean) * 0.04;
-        if (aKind < 0.5) point.x += sin(uTick * 0.12 + uv.y * 5.0) * max(0.0, 0.35 - uv.y) * 0.09;
-        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(point, 1.0);
-      }`,
-    fragmentShader: `
-      uniform sampler2D uAtlas;
-      varying vec2 vUv;
-      varying vec3 vTint;
-      varying float vFlash;
-      void main() {
-        vec4 sampleColor = texture2D(uAtlas, vUv);
-        if (sampleColor.a < 0.15) discard;
-        vec3 color = mix(sampleColor.rgb * vTint, vec3(1.0), clamp(vFlash, 0.0, 1.0));
-        if (any(isnan(color)) || any(isinf(color))) color = vec3(1.0, 0.0, 1.0);
-        gl_FragColor = vec4(clamp(color, 0.0, 4.0), 1.0);
-      }`,
-  });
-  const mesh = new THREE.InstancedMesh(geometry, material, capacity);
-  mesh.frustumCulled = false;
-  return { mesh, flash, lean, kind };
-}
+// 192 像素格内的拳心。0–7 站立、跑动和刺击，8–23 四招大剑，24–27 受击。
+const grip = [
+  [123, 124], [140, 106], [130, 125], [127, 122], [138, 106], [140, 116], [141, 125], [169, 108],
+  [136, 99], [134, 90], [158, 99], [145, 153], [111, 142], [78, 133], [144, 109], [143, 59],
+  [133, 87], [101, 50], [148, 142], [122, 178], [112, 137], [131, 104], [165, 106], [106, 159],
+  [130, 101], [111, 125], [106, 148], [133, 136],
+];
+const heroSize = 2.04;
 
 export class GameRenderer {
-  readonly renderer: THREE.WebGLRenderer;
-  readonly scene = new THREE.Scene();
-  readonly camera = new THREE.OrthographicCamera(-14, 14, 10, -10, 0.1, 100);
-  private readonly composer: EffectComposer;
-  private readonly texture = spriteAtlas();
-  private readonly actors = makeActors(2001, this.texture);
-  private readonly bullets = new THREE.InstancedMesh(
-    new THREE.SphereGeometry(0.13, 6, 4),
-    new THREE.MeshBasicMaterial({ color: '#bfffe5' }),
-    5000,
-  );
-  private readonly shadows = new THREE.InstancedMesh(
-    new THREE.CircleGeometry(0.37, 12),
-    new THREE.MeshBasicMaterial({ color: '#081719', transparent: true, opacity: 0.55, depthWrite: false }),
-    2001,
-  );
-  private readonly zoneRings = new THREE.InstancedMesh(
-    new THREE.RingGeometry(0.91, 1, 40),
-    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide }),
-    128,
-  );
-  private readonly zoneFills = new THREE.InstancedMesh(
-    new THREE.CircleGeometry(1, 40),
-    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide }),
-    128,
-  );
-  private readonly warnings = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(1, 0.025, 1),
-    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.5, depthWrite: false }),
-    2000,
-  );
-  private readonly swings = new THREE.InstancedMesh(
-    new THREE.CircleGeometry(1, 32, -Math.acos(0.2), 2 * Math.acos(0.2)),
-    new THREE.MeshBasicMaterial({
-      color: '#ff9b6d',
-      transparent: true,
-      opacity: 0.35,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    }),
-    2000,
-  );
-  private readonly fans = new THREE.InstancedMesh(
-    new THREE.CircleGeometry(1, 32, -0.88, 1.76),
-    new THREE.MeshBasicMaterial({
-      color: '#ffbf6a',
-      transparent: true,
-      opacity: 0.28,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    }),
-    2000,
-  );
-  private readonly sparks = new THREE.InstancedMesh(
-    new THREE.RingGeometry(0.7, 1, 12),
-    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.65, depthWrite: false, side: THREE.DoubleSide }),
-    128,
-  );
-  private readonly weapon = new THREE.Mesh(
-    new THREE.BoxGeometry(0.8, 0.17, 0.2),
-    new THREE.MeshBasicMaterial({ color: '#e5f8b9' }),
-  );
-  private readonly sword = makeSword();
-  private readonly swordTrail = new THREE.Mesh(
-    new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(16 * 6 * 3), 3)),
-    new THREE.MeshBasicMaterial({
-      color: '#ffe5a1',
-      transparent: true,
-      opacity: 0.65,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    }),
-  );
-  private readonly poiseBars = new THREE.InstancedMesh(
-    new THREE.PlaneGeometry(1, 0.055),
-    new THREE.MeshBasicMaterial({ color: '#efc879', depthTest: false }),
-    2001,
-  );
-  private readonly weakPoints = new THREE.InstancedMesh(
-    new THREE.RingGeometry(0.12, 0.2, 24),
-    new THREE.MeshBasicMaterial({ color: '#ffe291', depthTest: false }),
-    2000,
-  );
-  private readonly chargeRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.8, 0.9, 40),
-    new THREE.MeshBasicMaterial({ color: '#e9f5a7', transparent: true, opacity: 0.9, side: THREE.DoubleSide }),
-  );
-  private readonly dashBar = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.8, 0.07),
-    new THREE.MeshBasicMaterial({ color: '#a6eddb', side: THREE.DoubleSide }),
-  );
-  private readonly terrain = new THREE.Group();
-  private readonly dummy = new THREE.Object3D();
-  private readonly tint = new THREE.Color();
-  private readonly ray = new THREE.Raycaster();
-  private readonly pointer = new THREE.Vector2();
-  private readonly target = new THREE.Vector3();
-  private readonly ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  private roomId = '';
+  private readonly ctx: CanvasRenderingContext2D;
+  private depthScale = 1;
 
   constructor(readonly canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-    this.scene.background = new THREE.Color('#101d23');
-    this.scene.fog = new THREE.Fog('#101d23', 30, 65);
-    this.camera.position.set(10, 24, 31.5);
-    this.camera.lookAt(10, 0, 7.5);
-    this.scene.add(new THREE.HemisphereLight('#d7ffe9', '#243446', 2.5));
-    const light = new THREE.DirectionalLight('#ffdeb0', 3);
-    light.position.set(-5, 18, 8);
-    this.scene.add(
-      light,
-      this.terrain,
-      this.actors.mesh,
-      this.bullets,
-      this.shadows,
-      this.zoneRings,
-      this.zoneFills,
-      this.warnings,
-      this.swings,
-      this.fans,
-      this.sparks,
-      this.weapon,
-      this.sword,
-      this.swordTrail,
-      this.chargeRing,
-      this.dashBar,
-      this.poiseBars,
-      this.weakPoints,
-    );
-    for (const mesh of [this.zoneRings, this.zoneFills, this.warnings, this.swings, this.fans, this.sparks])
-      mesh.frustumCulled = false;
-    this.bullets.frustumCulled = this.shadows.frustumCulled = false;
-    this.poiseBars.frustumCulled = this.weakPoints.frustumCulled = false;
-    this.swordTrail.frustumCulled = false;
-    this.composer = new EffectComposer(this.renderer);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.composer.addPass(
-      new EffectPass(this.camera, new BloomEffect({ intensity: 0.25, luminanceThreshold: 0.85, mipmapBlur: true })),
-    );
+    const context = canvas.getContext('2d', { alpha: false });
+    if (!context) throw new Error('浏览器无法创建 2D 画布');
+    this.ctx = context;
     this.resize();
   }
 
   resize(): void {
-    const width = this.canvas.clientWidth;
-    const height = this.canvas.clientHeight;
-    const aspect = width / height;
-    const span = Math.max(10.5, 12 / aspect);
-    this.camera.left = -span * aspect;
-    this.camera.right = span * aspect;
-    this.camera.top = span;
-    this.camera.bottom = -span;
-    this.camera.updateProjectionMatrix();
-    this.renderer.setSize(width, height, false);
-    this.composer.setSize(width, height);
+    const ratio = Math.min(devicePixelRatio, 2);
+    this.canvas.width = Math.round(this.canvas.clientWidth * ratio);
+    this.canvas.height = Math.round(this.canvas.clientHeight * ratio);
+    this.depthScale = (this.canvas.width / stageWidth) / (this.canvas.height / stageDepth);
   }
 
-  private buildRoom(simulation: Simulation): void {
-    this.disposeTerrain();
-    const geometry = new THREE.BoxGeometry(1, 1, 1);
-    const material = new THREE.MeshStandardMaterial({ roughness: 0.95 });
-    const blocks = new THREE.InstancedMesh(geometry, material, ROOM_WIDTH * ROOM_HEIGHT * 2);
-    let count = 0;
-    simulation.room.rows.forEach((row, z) =>
-      [...row].forEach((cell, x) => {
-        const variation = ((x * 7 + z * 3) % 5) * 0.025;
-        this.dummy.position.set(x + 0.5, -0.3, z + 0.5);
-        this.dummy.rotation.set(0, 0, 0);
-        this.dummy.scale.set(0.98, 0.5, 0.98);
-        this.dummy.updateMatrix();
-        blocks.setMatrixAt(count, this.dummy.matrix);
-        blocks.setColorAt(count++, this.tint.setRGB(0.11 + variation, 0.21 + variation, 0.21 + variation));
-        if (cell !== '#') return;
-        const edge = x === 0 || x === ROOM_WIDTH - 1 || z === 0 || z === ROOM_HEIGHT - 1;
-        const height = edge ? 0.55 : 1.3;
-        this.dummy.position.y = height / 2;
-        this.dummy.scale.set(0.96, height, 0.96);
-        this.dummy.updateMatrix();
-        blocks.setMatrixAt(count, this.dummy.matrix);
-        blocks.setColorAt(count++, this.tint.set(edge ? '#355354' : '#50786a'));
-      }),
-    );
-    blocks.count = count;
-    blocks.instanceMatrix.needsUpdate = true;
-    this.terrain.add(blocks);
-    const base = new THREE.Mesh(
-      new THREE.BoxGeometry(20.3, 0.7, 15.3),
-      new THREE.MeshStandardMaterial({ color: '#172c30' }),
-    );
-    base.position.set(10, -0.7, 7.5);
-    this.terrain.add(base);
-    this.roomId = simulation.room.id;
-  }
-
-  draw(simulation: Simulation): void {
-    if (this.roomId !== simulation.room.id) this.buildRoom(simulation);
-    this.actors.mesh.material.uniforms.uTick.value = simulation.combatTick;
-    this.drawActor(simulation.player, 0, 0, simulation.empoweredTicks ? '#fff5ac' : '#ffffff', simulation);
-    for (let index = 0; index < simulation.enemies.count; index++) {
-      const slot = simulation.enemies.active[index];
-      this.drawActor(simulation.enemies, slot, index + 1, enemyTypes[simulation.enemies.kind[slot]].color, simulation);
-    }
-    const count = simulation.enemies.count + 1;
-    this.actors.mesh.count = this.shadows.count = count;
-    this.actors.flash.needsUpdate = this.actors.lean.needsUpdate = this.actors.kind.needsUpdate = true;
-    this.actors.mesh.instanceMatrix.needsUpdate = true;
-    this.actors.mesh.instanceColor!.needsUpdate = true;
-    this.shadows.instanceMatrix.needsUpdate = true;
-    this.dummy.rotation.set(0, 0, 0);
-    this.dummy.scale.set(1, 1, 1);
-    for (let index = 0; index < simulation.bullets.count; index++) {
-      const slot = simulation.bullets.active[index];
-      const size = simulation.bullets.radius[slot] / 0.13;
-      this.dummy.scale.set(size, size, size);
-      this.dummy.position.set(simulation.bullets.x[slot], 0.45, simulation.bullets.z[slot]);
-      this.dummy.updateMatrix();
-      this.bullets.setMatrixAt(index, this.dummy.matrix);
-      this.bullets.setColorAt(
-        index,
-        this.tint.set(
-          simulation.bullets.kind[slot] === 2 ? '#ff8065' : simulation.bullets.kind[slot] === 1 ? '#fff6b2' : '#bfffe5',
-        ),
-      );
-    }
-    this.bullets.count = simulation.bullets.count;
-    this.bullets.instanceMatrix.needsUpdate = true;
-    if (this.bullets.instanceColor) this.bullets.instanceColor.needsUpdate = true;
-    this.drawCombatIndicators(simulation);
-    this.drawPoise(simulation);
-    this.drawEffects(simulation);
-    const focus = simulation.riposteTicks ? Math.sin(Math.PI * (1 - simulation.riposteTicks / RIPOSTE_TICKS)) : 0;
-    const focusX = (simulation.player.x[0] + simulation.riposteX) / 2;
-    const focusZ = (simulation.player.z[0] + simulation.riposteZ) / 2;
-    const shake = simulation.shakeTicks ? Math.sin(simulation.combatTick * 2.3) * 0.055 * simulation.shakeTicks : 0;
-    this.camera.position.set(10 + (focusX - 10) * focus + shake, 24, 31.5 + (focusZ - 7.5) * focus);
-    const zoom = 1 + focus * 0.4;
-    if (this.camera.zoom !== zoom) {
-      this.camera.zoom = zoom;
-      this.camera.updateProjectionMatrix();
-    }
-    this.composer.render(0);
-  }
-
-  private drawActor(pool: EntityPool, slot: number, index: number, color: string, simulation: Simulation): void {
-    const player = index === 0;
-    const size = !player && pool.kind[slot] === 3 ? 1.8 : 1;
-    const moving = Math.hypot(pool.vx[slot], pool.vz[slot]) > 0.1;
-    const bob = Math.sin(simulation.combatTick * (moving ? 0.3 : 0.07)) * (moving ? 0.045 : 0.02);
-    const kneeling = !player && pool.state[slot] >= 4;
-    this.dummy.position.set(pool.x[slot], (kneeling ? 0.38 : 0.62) * size + bob, pool.z[slot]);
-    this.dummy.quaternion.copy(this.camera.quaternion);
-    const squash = kneeling ? 0.58 : player && (simulation.chargeTicks > 0 || simulation.staggerTicks > 0) ? 0.86 : 1;
-    this.dummy.scale.set((1.05 * size) / squash, 1.25 * size * squash, 1);
-    if (player && simulation.dashTicks) {
-      this.dummy.rotateZ((1 - simulation.dashTicks / ROLL_TICKS) * Math.PI * 2);
-      this.dummy.scale.multiplyScalar(0.7);
-      this.dummy.position.y = 0.4;
-    }
-    if (player && simulation.phase === 'dead') {
-      this.dummy.rotateZ(Math.PI / 2);
-      this.dummy.scale.multiplyScalar(0.75);
-    }
-    this.dummy.updateMatrix();
-    this.actors.mesh.setMatrixAt(index, this.dummy.matrix);
-    this.actors.mesh.setColorAt(index, this.tint.set(color));
-    this.actors.flash.setX(index, pool.flash[slot] > 0 ? 0.85 : 0);
-    this.actors.kind.setX(index, player ? 0 : pool.kind[slot] + 1);
-    this.actors.lean.setX(index, Math.max(-1, Math.min(1, pool.vx[slot] / 4)));
-    this.dummy.position.y = 0.015;
-    this.dummy.rotation.set(-Math.PI / 2, 0, 0);
-    this.dummy.scale.set(size, size, 1);
-    this.dummy.updateMatrix();
-    this.shadows.setMatrixAt(index, this.dummy.matrix);
-  }
-
-  private drawCombatIndicators(simulation: Simulation): void {
-    const { player, enemies, input } = simulation;
-    const recoil = simulation.recoilTicks * 0.025;
-    const executing = simulation.riposteTicks > 0;
-    const dx = executing ? simulation.riposteX - player.x[0] : input.aimX;
-    const dz = executing ? simulation.riposteZ - player.z[0] : input.aimZ;
-    const distance = Math.max(0.001, Math.hypot(dx, dz));
-    const reach = executing
-      ? 0.55 + Math.sin((Math.PI * simulation.riposteTicks) / RIPOSTE_TICKS) * 0.65
-      : 0.55 - recoil;
-    this.weapon.position.set(player.x[0] + (dx / distance) * reach, 0.7, player.z[0] + (dz / distance) * reach);
-    this.weapon.rotation.y = -Math.atan2(dz, dx);
-    this.weapon.material.color.set(executing ? '#ffe291' : '#e5f8b9');
-    this.weapon.scale.x = executing ? 1.5 : 1;
-    this.weapon.visible = simulation.weapon === 'focus' && !executing && simulation.phase !== 'dead';
-    this.drawSword(simulation);
-    this.chargeRing.visible = simulation.chargeTicks > 0;
-    this.chargeRing.position.set(player.x[0], 0.045, player.z[0]);
-    this.chargeRing.rotation.x = -Math.PI / 2;
-    this.chargeRing.scale.setScalar(0.4 + simulation.chargeTicks / 60);
-    this.chargeRing.material.color.set(simulation.chargeTicks === 60 ? '#fff8b6' : '#73baa8');
-    this.dashBar.position.set(player.x[0], 0.06, player.z[0] + 0.6);
-    this.dashBar.rotation.x = -Math.PI / 2;
-    this.dashBar.scale.x = Math.max(0.01, 1 - simulation.dashCooldown / 48);
-    let count = 0;
-    this.swings.count = this.fans.count = 0;
-    for (let index = 0; index < enemies.count; index++) {
-      const slot = enemies.active[index];
-      const kind = enemies.kind[slot];
-      const windup = enemies.state[slot] === 1;
-      const shield = kind === 2 && enemies.state[slot] < 3;
-      const fan = kind === 3 && enemies.attack[slot] % 3 === 2;
-      if (windup && (kind === 2 || fan)) {
-        const mesh = fan ? this.fans : this.swings;
-        const radius = fan ? 6 : 2.5;
-        this.dummy.position.set(enemies.x[slot], 0.055, enemies.z[slot]);
-        this.dummy.rotation.set(-Math.PI / 2, 0, -Math.atan2(enemies.facingZ[slot], enemies.facingX[slot]));
-        this.dummy.scale.set(radius, radius, 1);
-        this.dummy.updateMatrix();
-        mesh.setMatrixAt(mesh.count++, this.dummy.matrix);
-      }
-      if (!windup && !shield) continue;
-      const length = shield ? 0.12 : kind === 0 || (kind === 3 && enemies.attack[slot] % 3 === 0) ? 6 : 1.8;
-      this.dummy.position.set(
-        enemies.x[slot] + enemies.facingX[slot] * (shield ? 0.6 : length / 2),
-        0.08,
-        enemies.z[slot] + enemies.facingZ[slot] * (shield ? 0.6 : length / 2),
-      );
-      this.dummy.rotation.set(0, -Math.atan2(enemies.facingZ[slot], enemies.facingX[slot]), 0);
-      this.dummy.scale.set(length, shield ? 20 : 1, shield ? 1.15 : 0.55);
-      this.dummy.updateMatrix();
-      this.warnings.setMatrixAt(count, this.dummy.matrix);
-      this.warnings.setColorAt(count++, this.tint.set(shield ? '#b5d4ff' : '#ff9d65'));
-    }
-    this.warnings.count = count;
-    this.warnings.instanceMatrix.needsUpdate = true;
-    if (this.warnings.instanceColor) this.warnings.instanceColor.needsUpdate = true;
-    this.swings.instanceMatrix.needsUpdate = this.fans.instanceMatrix.needsUpdate = true;
-  }
-
-  private drawSword(simulation: Simulation): void {
-    const { player, swing, input } = simulation;
-    const executing = simulation.riposteTicks > 0;
-    const move = swing ? swordMoves[swing.move] : swordMoves[0];
-    let angle = swing ? swingAngle(swing) : Math.atan2(input.aimZ, input.aimX) - 0.5;
-    if (executing) angle = Math.atan2(simulation.riposteZ - player.z[0], simulation.riposteX - player.x[0]);
-    this.sword.visible =
-      (simulation.weapon === 'greatsword' || executing) && !simulation.dashTicks && simulation.phase !== 'dead';
-    this.sword.position.set(player.x[0], 0.55, player.z[0]);
-    if (executing) {
-      const thrust = Math.sin((Math.PI * simulation.riposteTicks) / RIPOSTE_TICKS) * 0.35;
-      this.sword.position.x += Math.cos(angle) * thrust;
-      this.sword.position.z += Math.sin(angle) * thrust;
-    }
-    this.sword.rotation.y = -angle;
-    this.sword.scale.set(move.reach / 1.75, 1, 1);
-    this.swordTrail.visible = !!swing && swing.age >= move.startup && swing.age < move.startup + move.active;
-    if (!swing || !this.swordTrail.visible) return;
-    const start = swingAngle(swing, swing.age - 1);
-    const end = swingAngle(swing);
-    const positions = this.swordTrail.geometry.getAttribute('position');
-    for (let segment = 0; segment < 16; segment++) {
-      for (let vertex = 0; vertex < 6; vertex++) {
-        const outer = vertex === 1 || vertex === 2 || vertex === 4;
-        const next = vertex === 2 || vertex === 4 || vertex === 5;
-        const theta = start + ((end - start) * (segment + Number(next))) / 16;
-        const radius = move.reach * (outer ? 1 : 0.45);
-        positions.setXYZ(
-          segment * 6 + vertex,
-          player.x[0] + Math.cos(theta) * radius,
-          0.55,
-          player.z[0] + Math.sin(theta) * radius,
-        );
-      }
-    }
-    positions.needsUpdate = true;
-  }
-
-  private drawPoise(simulation: Simulation): void {
-    this.poiseBars.count = this.weakPoints.count = 0;
-    const pool = simulation.enemies;
-    for (let index = 0; index < pool.count; index++) {
-      const slot = pool.active[index];
-      const size = pool.kind[slot] === 3 ? 1.8 : 1;
-      this.dummy.quaternion.copy(this.camera.quaternion);
-      if (pool.state[slot] >= 4) {
-        this.dummy.position.set(pool.x[slot], size * 0.55, pool.z[slot] + 0.1);
-        this.dummy.scale.setScalar(1 + Math.sin(simulation.combatTick * 0.2) * 0.15);
-        this.dummy.updateMatrix();
-        this.weakPoints.setMatrixAt(this.weakPoints.count++, this.dummy.matrix);
-      } else if (pool.poise[slot] < pool.maxPoise[slot]) {
-        this.dummy.position.set(pool.x[slot], size * 1.3, pool.z[slot]);
-        this.dummy.scale.set((size * pool.poise[slot]) / pool.maxPoise[slot], 1, 1);
-        this.dummy.updateMatrix();
-        this.poiseBars.setMatrixAt(this.poiseBars.count++, this.dummy.matrix);
-      }
-    }
-    this.poiseBars.instanceMatrix.needsUpdate = this.weakPoints.instanceMatrix.needsUpdate = true;
-  }
-
-  private drawEffects(simulation: Simulation): void {
-    this.dummy.rotation.set(-Math.PI / 2, 0, 0);
-    let zoneCount = 0;
-    for (const zone of simulation.zones) {
-      if (zoneCount >= this.zoneRings.instanceMatrix.count) break;
-      const active = simulation.combatTick >= zone.startsAt;
-      this.dummy.position.set(zone.x, 0.035, zone.z);
-      this.dummy.scale.set(zone.radius, zone.radius, 1);
-      this.dummy.updateMatrix();
-      const color = zone.kind === 'trail' ? '#82f7c1' : active ? '#ff775b' : '#d6a5ff';
-      for (const mesh of [this.zoneRings, this.zoneFills]) {
-        mesh.setMatrixAt(zoneCount, this.dummy.matrix);
-        mesh.setColorAt(zoneCount, this.tint.set(color));
-      }
-      zoneCount++;
-    }
-    for (const mesh of [this.zoneRings, this.zoneFills]) {
-      mesh.count = zoneCount;
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    }
-    let count = 0;
-    for (const effect of simulation.visuals) {
-      const progress = (simulation.combatTick - effect.born) / effect.duration;
-      const size =
-        effect.kind === 'death'
-          ? 0.4 + progress
-          : effect.kind === 'afterimage'
-            ? 0.45 * (1 - progress)
-            : 0.15 + progress * 0.35;
-      this.dummy.position.set(effect.x, effect.kind === 'afterimage' ? 0.35 : 0.5, effect.z);
-      this.dummy.quaternion.copy(this.camera.quaternion);
-      this.dummy.scale.set(size, size, 1);
-      this.dummy.updateMatrix();
-      this.sparks.setMatrixAt(count, this.dummy.matrix);
-      this.sparks.setColorAt(
-        count++,
-        this.tint.set(effect.kind === 'afterimage' ? '#84cdb4' : effect.kind === 'block' ? '#9cbeff' : '#ffdc99'),
-      );
-    }
-    this.sparks.count = count;
-    this.sparks.instanceMatrix.needsUpdate = true;
-    if (this.sparks.instanceColor) this.sparks.instanceColor.needsUpdate = true;
-  }
-
-  aim(clientX: number, clientY: number): THREE.Vector3 {
+  aim(clientX: number, clientY: number) {
     const bounds = this.canvas.getBoundingClientRect();
-    this.pointer.set(
-      ((clientX - bounds.left) / bounds.width) * 2 - 1,
-      1 - ((clientY - bounds.top) / bounds.height) * 2,
-    );
-    this.ray.setFromCamera(this.pointer, this.camera);
-    this.ray.ray.intersectPlane(this.ground, this.target);
-    return this.target;
+    const point = new DOMPoint(
+      (clientX - bounds.left) * this.canvas.width / bounds.width,
+      (clientY - bounds.top) * this.canvas.height / bounds.height,
+    ).matrixTransform(this.ctx.getTransform().inverse());
+    return { x: point.x, z: point.y };
   }
 
-  private disposeTerrain(): void {
-    this.terrain.traverse((object) => {
-      if (!(object instanceof THREE.Mesh)) return;
-      object.geometry.dispose();
-      (object.material as THREE.Material).dispose();
-      if (object instanceof THREE.InstancedMesh) object.dispose();
-    });
-    this.terrain.clear();
+  private gripZ(frame: number) {
+    return 0.38 + (grip[frame][1] - 192) * heroSize / 192 * this.depthScale;
   }
 
-  dispose(): void {
-    this.disposeTerrain();
-    for (const mesh of [
-      this.actors.mesh,
-      this.bullets,
-      this.shadows,
-      this.zoneRings,
-      this.zoneFills,
-      this.warnings,
-      this.swings,
-      this.fans,
-      this.sparks,
-      this.poiseBars,
-      this.weakPoints,
-    ]) {
-      mesh.geometry.dispose();
-      mesh.material.dispose();
-      mesh.dispose();
-    }
-    for (const mesh of [this.weapon, this.swordTrail, this.chargeRing, this.dashBar]) {
-      mesh.geometry.dispose();
-      mesh.material.dispose();
-    }
-    this.sword.traverse((object) => {
-      if (object instanceof THREE.Mesh) {
-        object.geometry.dispose();
-        object.material.dispose();
+  draw(game: Simulation): void {
+    const { ctx, canvas } = this;
+    const time = game.combatTick;
+    const shake = game.shakeTicks * 0.008;
+    const zoom = 0.32 * Math.sin(Math.PI * game.riposteTicks / RIPOSTE_TICKS);
+    const focusX = (game.player.x[0] + game.riposteX) / 2;
+    const focusZ = (game.player.z[0] + game.riposteZ) / 2;
+    ctx.resetTransform();
+    ctx.fillStyle = '#071019';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.scale(canvas.width / stageWidth, canvas.height / stageDepth);
+    ctx.translate(-left - zoom * focusX + Math.sin(time * 2) * shake, -top - zoom * focusZ + Math.cos(time * 3) * shake);
+    ctx.scale(1 + zoom, 1 + zoom);
+    const scene = game.room.id === 'training-room' ? 'moss-hall' : game.room.id;
+    ctx.drawImage(art[scene], left, top, stageWidth, stageDepth);
+    drawAtmosphere(ctx, game);
+    drawSkill(ctx, game, this.depthScale, this.gripZ(0));
+    drawZones(ctx, game);
+    const { enemies, player, riposteTicks } = game;
+    const slots = enemies.active.subarray(0, enemies.count);
+    for (const slot of slots) drawWarning(ctx, game, slot);
+    this.drawCover(game);
+
+    // 排的是渲染副本，保留战斗遍历顺序。处决时让骑士和剑留在角色层最前。
+    const drawOrder = slots.slice().sort((first, second) => enemies.z[first] - enemies.z[second]);
+    const playerX = player.x[0];
+    const playerZ = player.z[0];
+    let playerDrawn = false;
+    for (const slot of drawOrder) {
+      const depthGap = enemies.z[slot] - playerZ;
+      if (!playerDrawn && !riposteTicks && depthGap > 0) {
+        this.drawPlayer(game);
+        playerDrawn = true;
       }
-    });
-    this.texture.dispose();
-    this.composer.dispose();
-    this.renderer.dispose();
+      if (playerDrawn) {
+        // 按敌人半径估算立绘在屏幕上的遮挡范围，接近边缘时恢复不透明。
+        const radius = enemies.radius[slot];
+        const overlapX = (0.55 + radius - Math.abs(enemies.x[slot] - playerX)) / 0.45;
+        const overlapZ = (0.55 + radius * 2.8 - depthGap / this.depthScale) / 0.55;
+        ctx.globalAlpha = 1 - 0.44 * Math.max(0, Math.min(overlapX, overlapZ, 1));
+      }
+      this.drawEnemy(game, slot);
+    }
+    ctx.globalAlpha = 1;
+    if (!playerDrawn) this.drawPlayer(game);
+    drawProjectiles(ctx, game);
+  }
+
+  private drawCover(game: Simulation) {
+    const ctx = this.ctx;
+    for (let z = 1; z < ROOM_HEIGHT - 1; z++) {
+      const row = game.room.rows[z];
+      for (let x = 1; x < ROOM_WIDTH - 1; x++) {
+        if (row[x] !== '#') continue;
+        const start = x;
+        while (x + 1 < ROOM_WIDTH - 1 && row[x + 1] === '#') x++;
+        const length = x - start + 1;
+        const image = length > 2 ? art.parapet : art.altar;
+        const height = length * image.height / image.width * this.depthScale;
+        ctx.save();
+        ctx.translate(start + length / 2, z + 1.08);
+        if (start > ROOM_WIDTH / 2) ctx.scale(-1, 1);
+        ctx.shadowColor = '#010711bc';
+        ctx.shadowBlur = this.canvas.width / 150;
+        ctx.shadowOffsetY = this.canvas.height / 140;
+        ctx.drawImage(image, -length / 2, -height, length, height);
+        ctx.shadowColor = 'transparent';
+        glow(ctx, -length * 0.38, -height * 0.78, 0.52 + 0.08 * Math.sin(game.combatTick * 0.2 + x), '#ffba4a72');
+        ctx.restore();
+      }
+    }
+  }
+
+  // 地面按纵深投影，立绘独立保持宽高比，以脚下的影子为锚点。
+  private sprite(sheet: HTMLImageElement, frame: number, size: number, flip: boolean, flash: number) {
+    const ctx = this.ctx;
+    const side = sheet === art.warden ? 320 : 192;
+    const columns = sheet.width / side;
+    const sourceX = (frame % columns) * side;
+    const sourceY = Math.floor(frame / columns) * side;
+    ctx.save();
+    ctx.scale(flip ? -1 : 1, this.depthScale);
+    if (flash) ctx.filter = `brightness(${1 + flash * 0.16}) saturate(0.6)`;
+    ctx.drawImage(sheet, sourceX, sourceY, side, side, -size / 2, -size, size, size);
+    ctx.restore();
+  }
+
+  private drawEnemy(game: Simulation, slot: number) {
+    const ctx = this.ctx;
+    const pool = game.enemies;
+    const kind = pool.kind[slot];
+    const boss = kind === 3;
+    const state = pool.state[slot];
+    const broken = state >= 4;
+    const winding = state === 1;
+    const moving = pool.vx[slot] !== 0 || pool.vz[slot] !== 0;
+    const size = [1.48, 1.52, 1.76, 2.94][kind];
+    const time = game.combatTick + slot * 7;
+    const step = moving && time % 24 < 12;
+    let frame = step ? 1 : 0;
+    if (boss) frame = wardenFrame(game, slot, step);
+    else if (winding || (kind === 1 && state === 2)) frame = 2;
+    ctx.save();
+    ctx.translate(pool.x[slot], pool.z[slot]);
+    glow(ctx, 0, 0, size * 0.58, '#000716ff');
+    if (winding) glow(ctx, 0, 0, size * 0.62, enemyTypes[kind].color + 'a0');
+    if (boss && pool.hp[slot] < pool.maxHp[slot] / 2) ring(ctx, 1.04, '#ff602eb3', 0.08);
+    ctx.save();
+    ctx.translate(0, pool.radius[slot] * 0.84 - (kind === 1 ? 0.16 + Math.sin(time / 13) * 0.09 : 0));
+    let flash = pool.flash[slot];
+    if (broken && boss) {
+      ctx.filter = `brightness(${0.68 + flash * 0.035}) saturate(0.4)`;
+      flash = 0;
+    } else if (broken) {
+      ctx.rotate(-0.2);
+      ctx.scale(1, 0.66);
+    }
+    this.sprite(boss ? art.warden : art.enemies, boss ? frame : kind * 3 + frame, size, pool.facingX[slot] > 0, flash);
+    ctx.restore();
+    const y = Math.max(-0.7 - pool.z[slot], -size * this.depthScale * (boss ? 0.96 : 1));
+    if (pool.mark[slot]) drawMark(ctx, game, slot, y, this.depthScale);
+    if (broken) {
+      ctx.translate(0, -size * 0.42 * this.depthScale);
+      glow(ctx, 0, 0, 0.86, '#ffc53e');
+      ctx.scale(1, this.depthScale);
+      ring(ctx, 0.28 + Math.sin(time / 6) * 0.04, '#ffe590', 0.028);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = '#fff9c5';
+      ctx.fillRect(-0.12, -0.12, 0.24, 0.24);
+    } else {
+      const width = boss ? 1.95 : 1.03;
+      ctx.fillStyle = '#0c1117dc';
+      ctx.fillRect(-width / 2 - 0.04, y - 0.06, width + 0.08, boss ? 0.17 : 0.26);
+      if (!boss) {
+        ctx.fillStyle = '#ec7654';
+        ctx.fillRect(-width / 2, y, width * pool.hp[slot] / pool.maxHp[slot], 0.066);
+      }
+      ctx.fillStyle = '#ffda7a';
+      ctx.fillRect(-width / 2, boss ? y : y + 0.1, width * pool.poise[slot] / pool.maxPoise[slot], boss ? 0.074 : 0.044);
+    }
+    ctx.restore();
+  }
+
+  private drawPlayer(game: Simulation) {
+    const ctx = this.ctx;
+    const { player, input, swing, skill, dashTicks, chargeTicks, riposteTicks } = game;
+    const dx = riposteTicks ? game.riposteX - player.x[0] : input.aimX;
+    const dz = riposteTicks ? game.riposteZ - player.z[0] : input.aimZ;
+    const action = skill ?? swing;
+    const facing = action ? Math.cos(action.angle) : dx;
+    // 翻滚末帧 dashTicks 已归零，战技和普攻也能高速位移。
+    const rolling = dashTicks > 0 || (!action && Math.hypot(player.vx[0], player.vz[0]) > 5);
+    const flip = (rolling ? player.vx[0] : facing) < 0;
+    const frame = rolling ? rollFrame(dashTicks) : heroFrame(game, flip);
+    const lunging = skill && (skill.kind === 'fang' || skill.kind === 'return');
+    if (dashTicks || lunging) {
+      for (const effect of game.visuals) {
+        if (effect.kind !== 'afterimage') continue;
+        const elapsed = game.combatTick - effect.born;
+        // 追猎和回锋会提前启动下一次位移，只取当前招式留下的姿势。
+        if (lunging ? skill.age - elapsed < skillMoves[skill.kind].startup : dashTicks + elapsed >= ROLL_TICKS) continue;
+        const pose = lunging ? skillFrame(skill.kind, skill.age - elapsed) : rollFrame(dashTicks + elapsed);
+        ctx.save();
+        ctx.translate(effect.x, effect.z + 0.38);
+        ctx.globalAlpha = (1 - elapsed / effect.duration) * (lunging ? 0.28 : 0.2 * Math.min(1, dashTicks / 5));
+        if (lunging) glow(ctx, 0, -0.6, 1, '#f70034');
+        this.sprite(art.hero, pose, heroSize, flip, 0);
+        ctx.restore();
+      }
+    }
+    ctx.save();
+    ctx.translate(player.x[0], player.z[0]);
+    glow(ctx, 0, 0, 0.88, '#020712');
+    ring(ctx, 0.54, game.empoweredTicks ? '#ffcf53' : '#b4ffffbf', 0.035);
+    if (game.returnTicks) ring(ctx, 0.7, '#ff3556', 0.074, game.returnTicks / RETURN_TICKS);
+    if (chargeTicks) {
+      glow(ctx, 0, -0.5, 1.45, '#66effa88');
+      ring(ctx, 0.83, chargeTicks === 60 ? '#ffdd7c' : '#adffff', 0.07, chargeTicks / 60);
+    }
+    if (game.dashCooldown) {
+      ctx.fillStyle = '#0a1722';
+      ctx.fillRect(-0.45, 0.64, 0.9, 0.1);
+      ctx.fillStyle = '#5fd5c3';
+      ctx.fillRect(-0.45, 0.64, 0.9 * (1 - game.dashCooldown / 48), 0.1);
+    }
+    if (skill?.kind === 'dragon') drawDragon(ctx, game, skill, this.depthScale, 'head');
+    ctx.save();
+    ctx.translate(0, 0.38);
+    this.sprite(art.hero, frame, heroSize, flip, player.flash[0]);
+    ctx.restore();
+    if (!rolling && !game.staggerTicks && skill?.kind !== 'dragon') {
+      this.drawWeapon(game, frame, flip, Math.atan2(dz, dx));
+    }
+    ctx.restore();
+  }
+
+  private drawWeapon(game: Simulation, frame: number, flip: boolean, aim: number) {
+    const ctx = this.ctx;
+    const { swing, skill, chargeTicks, riposteTicks } = game;
+    const action = swing ?? skill;
+    const sword = game.weapon === 'greatsword' || riposteTicks > 0 || !!skill;
+    const image = sword ? art[`${game.discipline}-blade`] : art.focus;
+    const handX = (flip ? -1 : 1) * (grip[frame][0] - 96) * heroSize / 192;
+    const handZ = this.gripZ(frame);
+    const thrust = Math.max(0, 1 - Math.abs(riposteTicks - RIPOSTE_TICKS / 2) / 8) * 0.65;
+    const reach = (sword ? 1.58 : 1.02) + thrust - game.recoilTicks * 0.024;
+    let dx = Math.cos(aim) * reach;
+    let dz = Math.sin(aim) * reach;
+    if (skill?.kind === 'frost') {
+      const { startup, active, recovery } = skillMoves.frost;
+      const lift = Math.min(1, (skill.age + 1) / (startup - 2));
+      const slam = Math.max(0, Math.min(1, (skill.age - startup + 2) / 3));
+      const settle = Math.max(0, (skill.age - startup - active) / recovery);
+      const pitch = lift * (-1.85 + slam * 1.93);
+      dx = (flip ? -1 : 1) * Math.cos(pitch) * reach * (1 - settle) + Math.cos(skill.angle) * reach * settle;
+      dz = Math.sin(pitch) * reach * this.depthScale * (1 - settle) + Math.sin(skill.angle) * reach * settle;
+    } else if (action) {
+      // 刀光以站姿握点的高度投影，举剑、落膝时剑尖仍在同一条判定弧上。
+      const arcZ = this.gripZ(0);
+      const angle = 'move' in action ? swingAngle(action) : fangAngle(action);
+      // 刻誓延长的是剑气，实体剑尖仍停在原本的距离。
+      let radius = 'move' in action ? swordMoves[game.discipline][action.move].reach : skillMoves[action.kind].reach;
+      if (swing?.motion === 'thrust') {
+        const frame = swing.age - swing.startup;
+        if (frame < 0) radius = reach - 0.38 * swing.age / swing.startup;
+        else if (frame >= swing.active) radius -= (radius - reach) * (frame - swing.active) / swing.recovery;
+      }
+      if (swing) {
+        ctx.save();
+        ctx.translate(0, arcZ);
+        drawSlash(ctx, swing, game.discipline);
+        ctx.restore();
+      }
+      dx = Math.cos(angle) * radius - handX;
+      dz = Math.sin(angle) * radius + arcZ - handZ;
+    }
+    ctx.translate(handX, handZ);
+    ctx.scale(1, this.depthScale);
+    ctx.rotate(Math.atan2(dz / this.depthScale, dx));
+    const length = Math.hypot(dx, dz / this.depthScale) / 0.88;
+    const width = (sword ? 1.72 : 1.25) * image.height / image.width;
+    if (flip && sword) ctx.scale(1, -1);
+    ctx.drawImage(image, -length * 0.12, -width / 2, length, width);
+    if (skill) glow(ctx, length * 0.8, 0, 0.58, skill.kind === 'frost' ? '#a3ffffac' : '#ff072fb3');
+    if (sword && !action && (game.finisherReady || game.dragonReady)) {
+      glow(ctx, length * 0.8, 0, 0.64, game.finisherReady ? '#97f3ff' : '#ff751e');
+    }
+    if (chargeTicks || !sword || game.empoweredTicks) {
+      glow(ctx, length * 0.79, 0, 0.36 + chargeTicks / 160, sword ? '#ffe9aa' : '#8bfaff');
+    }
   }
 }

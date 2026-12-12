@@ -1,22 +1,32 @@
 import { expect, test } from 'bun:test';
 import { Simulation } from '../src/engine/simulation';
-import { ROLL_TICKS, swordMoves } from '../src/content/weapons';
+import { ROLL_TICKS, swingAngle } from '../src/content/weapons';
 import { trainingScene, advanceCombat } from './scenario';
 import { createUiBridge, staminaAtom } from '../src/ui/store';
 
-test('三段连击循环，共用动作参数且每段只扣一次精力', () => {
-  const simulation = trainingScene();
-  simulation.setInput({ ...simulation.input, attack: true });
-  advanceCombat(simulation, 1);
-  expect(simulation.swing?.move).toBe(0);
-  expect(simulation.stamina).toBe(86);
-  for (let move = 0; move < 3; move++) {
-    const action = swordMoves[move];
-    advanceCombat(simulation, action.startup + action.active + action.recovery);
-    expect(simulation.swing?.move).toBe((move + 1) % 3);
+test('按住左键分别在 94、86、59 帧打完三刀，下一轮从首刀重新扣精力', () => {
+  for (const [discipline, durations, costs] of [
+    ['frost', [26, 29, 39], [14, 16, 22]],
+    ['dragon', [26, 24, 36], [14, 13, 19]],
+    ['fang', [16, 17, 26], [8, 9, 13]],
+  ] as const) {
+    const game = new Simulation(42, 'training-room', discipline);
+    game.setInput({ ...game.input, attack: true });
+    let stamina = 100;
+    for (let move = 0; move < 3; move++) {
+      advanceCombat(game, 1);
+      stamina -= costs[move];
+      expect(game.swing?.move).toBe(move);
+      expect(game.stamina).toBe(stamina);
+      advanceCombat(game, durations[move] - 1);
+      expect(game.swing?.move).toBe(move);
+      expect(game.stamina).toBe(stamina);
+    }
+    advanceCombat(game, 1);
+    expect(game.swing?.move).toBe(0);
+    expect(game.stamina).toBe(stamina - costs[0]);
+    expect(game.bullets.count).toBe(0);
   }
-  expect(simulation.stamina).toBe(34);
-  expect(simulation.bullets.count).toBe(0);
 });
 
 test('大剑前摇不伤害，同一挥击只命中一次，背后目标不受伤', () => {
@@ -44,6 +54,64 @@ test('完整三连斩对 Boss 造成 230 伤害与 52 削韧', () => {
   advanceCombat(simulation, 14);
   expect(simulation.damageDealt).toBe(230);
   expect(simulation.enemies.poise[0]).toBe(68);
+});
+
+test('霜祷第三剑正面砸破持盾卫兵的架势，收剑后能直接处决', () => {
+  const game = trainingScene();
+  game.spawnEnemy('guard', 12.8, 7.5);
+  game.setInput({ ...game.input, aimX: 1, aimZ: 0, attack: true });
+  advanceCombat(game, 56);
+  expect(game.enemies.poise[0]).toBe(16.5);
+  game.setInput({ ...game.input, attack: false });
+  advanceCombat(game, 39);
+  expect(game.damageDealt).toBe(0);
+  expect(game.stanceBreaks).toBe(1);
+  expect(game.getRiposteTarget()).toBe(0);
+  game.setInput({ ...game.input, attack: true });
+  advanceCombat(game, 24);
+  expect(game.kills).toBe(1);
+});
+
+test('突刺直进，打中前方就收步，不会横扫侧面目标', () => {
+  const game = new Simulation(42, 'training-room', 'dragon');
+  game.spawnEnemy('bomber', 13.9, 7.5);
+  game.spawnEnemy('bomber', 12.5, 8.9);
+  game.setInput({ ...game.input, aimX: 1, aimZ: 0, attack: true });
+  advanceCombat(game, 8);
+  expect(game.player.x[0]).toBe(10.5);
+  game.setInput({ ...game.input, attack: false, aimX: -1 });
+  advanceCombat(game, 6);
+  expect(swingAngle(game.swing!)).toBe(0);
+  expect(game.player.x[0]).toBeCloseTo(11.25);
+  expect(game.enemies.hp[0]).toBe(30);
+  expect(game.enemies.hp[1]).toBe(90);
+});
+
+test('烬鳞的第三剑绕到侧后方，刻誓只给终结斩多一格距离', () => {
+  for (const extended of [false, true]) {
+    const game = new Simulation(42, 'training-room', 'dragon');
+    if (extended) game.grantBoon('final-mark');
+    game.setInput({ ...game.input, aimX: 1, aimZ: 0, attack: true });
+    advanceCombat(game, 50);
+    expect(game.player.x[0]).toBeCloseTo(11.4);
+    game.spawnEnemy('bomber', 11, 9.9);
+    game.spawnEnemy('bomber', 14.7, 7.5);
+    advanceCombat(game, 20);
+    expect(game.enemies.hp[0]).toBe(6);
+    expect(game.enemies.hp[1]).toBe(extended ? 6 : 90);
+    expect(game.enemies.mark[0]).toBe(Number(extended));
+  }
+});
+
+test('突刺遵守掩体碰撞，不能隔墙留下伤害', () => {
+  const game = new Simulation(42, 'moss-hall', 'dragon');
+  game.player.x[0] = 14.5;
+  game.player.z[0] = 9.5;
+  game.spawnEnemy('bomber', 14.5, 7.5);
+  game.setInput({ ...game.input, attack: true });
+  advanceCombat(game, 26);
+  expect(game.player.z[0]).toBeGreaterThanOrEqual(9.3);
+  expect(game.damageDealt).toBe(0);
 });
 
 test('满蓄力重斩造成 150 伤害、40 削韧，盾牌正面抵挡生命伤害', () => {
